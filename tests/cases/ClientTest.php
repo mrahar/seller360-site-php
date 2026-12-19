@@ -108,6 +108,28 @@ test('request: retry on 503 then success reuses the key', function (): void {
     Assert::true($sleeper->sleeps[1] >= 1.0 && $sleeper->sleeps[1] <= 1.25, 'second backoff 1 s + jitter');
 });
 
+test('request: 409 idempotency_in_progress waits Retry-After with the same key; a plain 409 is not', function (): void {
+    $sleeper = new FakeSleeper();
+    $t = (new FakeTransport())
+        ->push(FakeTransport::error(409, 'idempotency_in_progress', 'در حال انجام', [], ['Retry-After' => '2']))
+        ->push(FakeTransport::ok(['applied' => true, 'current_version' => 3]));
+    $answer = fakeClient($t, $sleeper)->ackStock('1201', 3);
+    Assert::same(['applied' => true, 'current_version' => 3], $answer);
+    Assert::same([2.0], $sleeper->sleeps);
+    Assert::same($t->requests[0]['headers']['Idempotency-Key'], $t->requests[1]['headers']['Idempotency-Key']);
+
+    $sleeper2 = new FakeSleeper();
+    $plain = (new FakeTransport())->push(FakeTransport::error(409, 'key_reused', 'تکراری'));
+    $thrown = null;
+    try {
+        fakeClient($plain, $sleeper2)->ackStock('1201', 3);
+    } catch (Seller360\ApiError $error) {
+        $thrown = $error;
+    }
+    Assert::true($thrown !== null && $thrown->getErrorCode() === 'key_reused', 'plain 409 raised');
+    Assert::same([], $sleeper2->sleeps);
+});
+
 test('request: 429 honours Retry-After, capped at 60 s', function (): void {
     $sleeper = new FakeSleeper();
     $t = (new FakeTransport())

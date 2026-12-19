@@ -294,7 +294,7 @@ test('recover: prices are all read first, then acknowledged; commands run', func
     Assert::same('cmd_9', $h->commands[0]['command']);
 });
 
-test('syncRows: 1201 rows go as 500/500/201 and the counts are summed', function (): void {
+test('syncRows: 1201 rows go as 500/500/201, written is summed, site counts are the last', function (): void {
     $h = new Harness();
     $sizes = [];
     $h->transport->on('PUT', '/v1/site/rows', static function (array $r) use (&$sizes): Seller360\Transport\Response {
@@ -309,7 +309,7 @@ test('syncRows: 1201 rows go as 500/500/201 and the counts are summed', function
     })();
     $sum = $h->site->syncRows($rows);
     Assert::same([500, 500, 201], $sizes);
-    Assert::same(['written' => 1201, 'paired' => 3, 'conflict' => 6, 'unpaired' => 9, 'suggested' => 12], $sum);
+    Assert::same(['written' => 1201, 'paired' => 1, 'conflict' => 2, 'unpaired' => 3, 'suggested' => 4], $sum);
     $keys = array_map(static function (array $r): string {
         return $r['headers']['Idempotency-Key'];
     }, $h->transport->requests);

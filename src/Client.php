@@ -131,7 +131,9 @@ class Client
             }
 
             $status = $response !== null ? $response->getStatus() : 0;
-            $retryable = $response === null || in_array($status, [429, 502, 503, 504], true);
+            // A 409 with Retry-After is `idempotency_in_progress`: the same key still runs.
+            $busy = $status === 409 && $response !== null && $response->getHeader('retry-after') !== null;
+            $retryable = $response === null || $busy || in_array($status, [429, 502, 503, 504], true);
             if ($retryable && $attempt < $this->maxRetries) {
                 $this->sleeper->sleep($this->delay($attempt, $response));
                 $attempt++;
@@ -514,7 +516,7 @@ class Client
      */
     private function delay(int $attempt, ?Response $response): float
     {
-        if ($response !== null && $response->getStatus() === 429) {
+        if ($response !== null && in_array($response->getStatus(), [409, 429], true)) {
             $wait = self::retryAfter($response);
             if ($wait !== null) {
                 return min($wait, 60.0);

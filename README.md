@@ -130,7 +130,7 @@ What the helper does:
 
 | Method | Work |
 |---|---|
-| `syncRows($rows)` | Any iterable of rows, sent 500 per call; returns the summed counts. |
+| `syncRows($rows)` | Any iterable of rows, sent 500 per call; returns `{written, paired, conflict, unpaired, suggested}`: `written` summed over the calls, the other four for the whole site after the last call. |
 | `available($rows)` | Map `row => int\|null` (null: unknown, unpaired or independent stock). |
 | `holdCart($cart, $lines)` / `holdCheckout($cart, $lines)` | Holds; throws `ShortError`. In observe mode the answer has `observe: true`. |
 | `confirm($cart, $order, $lines, $amounts)` | Payment confirmation with key `confirm-<order>`, so a doubled payment callback never confirms twice. |

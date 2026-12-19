@@ -128,10 +128,9 @@ class Site
     /**
      * Registers any number of rows, 500 per call.
      *
-     * Returns the five counts summed over the calls. Note: the server's
-     * `paired`, `conflict`, `unpaired` and `suggested` describe all of the
-     * site's rows after each call, so over several calls only `written` is
-     * an exact total.
+     * Returns `written` summed over the calls; `paired`, `conflict`,
+     * `unpaired` and `suggested` describe all of the site's rows, so they are
+     * taken from the last call's answer.
      *
      * @param iterable<array<string, mixed>> $rows Rows (`id`, `group`, `title`, `sku`, `image`, `active`, `price`).
      * @return array{written: int, paired: int, conflict: int, unpaired: int, suggested: int}
@@ -142,7 +141,10 @@ class Site
         foreach (self::chunks($rows, self::ROW_CHUNK) as $chunk) {
             $answer = $this->client->putRows($chunk);
             foreach ($sum as $name => $value) {
-                $sum[$name] = $value + (isset($answer[$name]) ? (int) $answer[$name] : 0);
+                // `written` counts this call's rows; the others are the whole site's
+                // after each call, so the last answer's are kept, never summed.
+                $now = isset($answer[$name]) ? (int) $answer[$name] : 0;
+                $sum[$name] = $name === 'written' ? $value + $now : $now;
             }
         }
         return $sum;
