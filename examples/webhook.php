@@ -16,7 +16,7 @@ $rawBody = (string) file_get_contents('php://input'); // The raw bytes; never re
 $signature = isset($_SERVER['HTTP_S360_SIGNATURE']) ? (string) $_SERVER['HTTP_S360_SIGNATURE'] : '';
 
 try {
-    $event = $site->handleWebhook($rawBody, $signature, (string) getenv('SELLER360_WEBHOOK_SECRET'));
+    $event = $site->handleWebhook($rawBody, $signature, (string) getenv('S360_WEBHOOK_SECRET'));
     http_response_code(200);
     echo 'ok';
 } catch (SignatureError $error) {

@@ -53,7 +53,7 @@ require 'seller360-php/autoload.php';
 ```php
 use Seller360\Client;
 
-$client = new Client(getenv('SELLER360_KEY'));
+$client = new Client(getenv('S360_SITE_KEY'));
 
 $me = $client->me();                               // site, hold settings, observe mode
 $client->declare(['price', 'order_command'], 'IRT'); // what your site applies, and its currency
@@ -71,7 +71,9 @@ Every `POST`/`PUT` (except `availability`) sends an `Idempotency-Key`. Pass
 your own as the last argument; without one a random key is made once and
 reused for each retry of that call. Network errors, timeouts and HTTP 429,
 502, 503 and 504 are retried with backoff (0.5 s, 1 s, 2 s; on 429 the
-`Retry-After` value, at most 60 s).
+`Retry-After` value, at most 60 s). A 409 with `Retry-After`
+(`idempotency_in_progress`: the same key is still running) waits and repeats
+the same key; any other 409 is not retried.
 
 ### Errors
 
@@ -94,7 +96,7 @@ use Seller360\Refusal;
 use Seller360\Site;
 use Seller360\Store\PdoStore;
 
-$site = new Site(new Client(getenv('SELLER360_KEY')), new PdoStore($pdo), [
+$site = new Site(new Client(getenv('S360_SITE_KEY')), new PdoStore($pdo), [
     // Required: write the row's sellable stock.
     'onStock' => function (string $row, int $quantity, int $version) {
         updateStock($row, $quantity);
@@ -157,7 +159,7 @@ $rawBody = file_get_contents('php://input'); // raw bytes, never re-encoded
 $signature = $_SERVER['HTTP_S360_SIGNATURE'] ?? '';
 
 try {
-    $site->handleWebhook($rawBody, $signature, getenv('SELLER360_WEBHOOK_SECRET'));
+    $site->handleWebhook($rawBody, $signature, getenv('S360_WEBHOOK_SECRET'));
     http_response_code(200);
 } catch (Seller360\SignatureError $e) {
     http_response_code(400);

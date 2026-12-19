@@ -18,7 +18,7 @@ use Seller360\Refusal;
 use Seller360\Site;
 use Seller360\Store\PdoStore;
 
-$client = new Client((string) getenv('SELLER360_KEY'));
+$client = new Client((string) getenv('S360_SITE_KEY'));
 
 // Any PDO connection works; the store creates its table (`s360_state`).
 $pdo = new PDO((string) getenv('SHOP_DSN'), (string) getenv('SHOP_DB_USER'), (string) getenv('SHOP_DB_PASSWORD'));
