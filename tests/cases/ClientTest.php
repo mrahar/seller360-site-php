@@ -34,7 +34,7 @@ test('request: auth, accept, user agent and JSON body', function (): void {
     Assert::same('Bearer s360_site_test', $r['headers']['Authorization']);
     Assert::same('application/json', $r['headers']['Accept']);
     Assert::same('application/json', $r['headers']['Content-Type']);
-    Assert::same('seller360-site-php/0.1.0', $r['headers']['User-Agent']);
+    Assert::same('seller360-site-php/0.1.1', $r['headers']['User-Agent']);
     Assert::true(strpos((string) $r['rawBody'], 'کالای نمونه') !== false, 'UTF-8 kept unescaped');
     Assert::same(['rows' => [['id' => '1201', 'title' => 'کالای نمونه']]], $r['body']);
 });
