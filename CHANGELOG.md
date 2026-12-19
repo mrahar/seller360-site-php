@@ -4,6 +4,30 @@ All notable changes to this library are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Fixed
+
+- Recovery no longer skips a lost stock notice: only `recover()` moves
+  `last_notice` (to each notice it read and applied in order); a notice
+  applied from a webhook leaves it alone.
+- An order command whose callback succeeded but whose report failed no longer
+  calls `onOrderCommand` again: `command_done:<id>` is stored under
+  `lock('command:<id>')` after the callback, and a retry only finishes the
+  reports with the same keys (`cmd-result-<status>-<id>` for the result).
+- Site locks commit what they recorded even when a later step fails, so
+  `PdoStore` no longer rolls back an applied version or a finished command
+  callback.
+- `FileStore` no longer truncates the state file before writing: the state is
+  written to a temporary file, synced and renamed over it under a separate
+  lock file, so a crash or a failed encode keeps the previous state.
+- `PdoStore::lock()` rolls the transaction back when `COMMIT` fails, so the
+  connection is not left inside an open transaction; a nested lock on another
+  key also locks that key's row on MySQL, MariaDB and PostgreSQL.
+- `handleWebhook()` checks for a duplicate, dispatches and marks the event
+  seen under `lock('event:<id>')`, so two deliveries of the same event at once
+  dispatch it only once.
+
 ## [0.1.0] - 2026-12-19
 
 ### Added

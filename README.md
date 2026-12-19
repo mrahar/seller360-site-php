@@ -138,9 +138,9 @@ What the helper does:
 | `confirm($cart, $order, $lines, $amounts)` | Payment confirmation with key `confirm-<order>`, so a doubled payment callback never confirms twice. |
 | `ship($order, $ref, $lines)` / `returnUnits(...)` | Keys `ship-<order>-<ref>` / `return-<order>-<ref>`. |
 | `cancel($order, $lines = null, $key = null)` | Pass a stable key (your own cancellation id). Without one a random key is used, so a retried partial cancellation could be applied twice. |
-| `handleWebhook($rawBody, $signature, $secret)` | Verifies, skips duplicates, dispatches, returns the event. |
-| `applyStock($notice)` / `applyPrice($data)` | Applies only a newer version (under a lock), then acknowledges. |
-| `runCommand($command)` | Calls `onOrderCommand`, reports the shipped or cancelled units, posts the result. |
+| `handleWebhook($rawBody, $signature, $secret)` | Verifies, then under `lock('event:<id>')` skips a duplicate, dispatches and marks the id seen (only after success), so two deliveries at once dispatch once. Returns the event. |
+| `applyStock($notice)` / `applyPrice($data)` | Applies only a newer version (under a lock), then acknowledges. Does not move `last_notice`; only `recover()` does. |
+| `runCommand($command)` | Under `lock('command:<id>')`: calls `onOrderCommand` once (stores `command_done:<id>`), reports the shipped or cancelled units, posts the result (key `cmd-result-<status>-<id>`). A retry after a failed report only finishes the reports. |
 | `recover()` | Catches up on missed stock notices, prices and commands. |
 | `pushOrderHistory($orders)` | Past orders in calls of at most 50 orders and 500 lines. |
 
@@ -187,7 +187,10 @@ $site = require 'site.php';
 $counts = $site->recover(); // ['stock' => 3, 'prices' => 0, 'commands' => 1]
 ```
 
-It reads stock notices after the last one seen, reads **all** pending price
+It reads stock notices after `last_notice` and moves `last_notice` after each
+notice it applied (only `recover()` moves it, never a webhook, so a lost
+earlier notice is still fetched; re-reading one already applied is harmless:
+its version is stale, so it is only acknowledged again), reads **all** pending price
 pages before acknowledging any (acknowledging shrinks the pending list), and
 runs pending order commands.
 
@@ -231,13 +234,18 @@ whole orders.
 ## Stores: writing your own
 
 The helper keeps a little state: the last applied version of each row's
-stock and price, the largest stock notice id, and handled webhook event ids.
+stock and price, the recovery cursor `last_notice`, finished order commands
+(`command_done:<id>`), and handled webhook event ids.
 Built in:
 
 - `MemoryStore`: tests and single-process scripts.
-- `FileStore($dir)`: one JSON file with `flock`; one machine only.
+- `FileStore($dir)`: one JSON file with `flock`; one machine only. A change is
+  written to a temporary file, synced and renamed over the state file, so a
+  crash never leaves a truncated state. `flock` locks are released by the
+  operating system when a process dies, so they are never stale.
 - `PdoStore($pdo, 's360_state')`: MySQL/MariaDB (`SELECT … FOR UPDATE`),
-  SQLite (`BEGIN IMMEDIATE`) or PostgreSQL; creates its table.
+  SQLite (`BEGIN IMMEDIATE`) or PostgreSQL; creates its table. A failed
+  `COMMIT` is rolled back before the error is thrown.
 
 To keep the state in your shop's own database, implement
 `Seller360Site\Store\Store`:
@@ -254,7 +262,10 @@ interface Store
 ```
 
 `lock()` must exclude other PHP workers and cron runs, for example with a
-database row lock or MySQL `GET_LOCK`. See
+database row lock or MySQL `GET_LOCK`, and must allow a different key to be
+locked inside it: the webhook lock `event:<id>` holds `stock:<row>`,
+`price:<row>` or `command:<id>` inside it (MySQL 5.7+ allows several
+`GET_LOCK` names at once). See
 [`examples/custom-store.php`](examples/custom-store.php) for a WordPress
 `$wpdb` version.
 

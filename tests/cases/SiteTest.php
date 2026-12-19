@@ -101,14 +101,48 @@ test('applyStock: older or equal version does not call onStock but acks', functi
     Assert::same(2, count($h->transport->to('POST', '/v1/site/stock-notices/ack')), 'stale versions acked too');
 });
 
-test('applyStock: last_notice advances and never goes back', function (): void {
+test('applyStock: does not move last_notice (only recover does)', function (): void {
     $h = new Harness();
     $h->site->applyStock(['notice_id' => 77, 'row' => '1', 'version' => 1, 'quantity' => 1]);
-    Assert::same(77, $h->store->get('last_notice'));
+    Assert::same(null, $h->store->get('last_notice'));
+    $h->store->set('last_notice', 40);
     $h->site->applyStock(['notice_id' => 90, 'row' => '2', 'version' => 1, 'quantity' => 1]);
-    Assert::same(90, $h->store->get('last_notice'));
-    $h->site->applyStock(['notice_id' => 85, 'row' => '3', 'version' => 1, 'quantity' => 1]);
-    Assert::same(90, $h->store->get('last_notice'));
+    Assert::same(40, $h->store->get('last_notice'));
+});
+
+test('recover: a webhook does not move the cursor past a lost notice', function (): void {
+    $h = new Harness(['onPrice' => false, 'onOrderCommand' => false]);
+    $h->store->set('last_notice', 40);
+    // Notice 41 (row A) was lost; 42 (row B) arrives by webhook.
+    $h->site->applyStock(['notice_id' => 42, 'row' => 'B', 'version' => 1, 'quantity' => 2]);
+    Assert::same(40, $h->store->get('last_notice'));
+    $h->transport->on('GET', '/v1/site/stock-notices', static function (): Seller360Site\Transport\Response {
+        return FakeTransport::ok([
+            ['notice_id' => 41, 'row' => 'A', 'version' => 1, 'quantity' => 5, 'acked' => false],
+            ['notice_id' => 42, 'row' => 'B', 'version' => 1, 'quantity' => 2, 'acked' => true],
+        ], ['has_more' => false]);
+    });
+    Assert::same(2, $h->site->recover()['stock']);
+    Assert::same('40', $h->transport->to('GET', '/v1/site/stock-notices')[0]['query']['after']);
+    Assert::same([['B', 2, 1], ['A', 5, 1]], $h->stock, '42 is stale on the second read');
+    Assert::same(42, $h->store->get('last_notice'));
+});
+
+test('recover: the cursor stops at the last applied notice', function (): void {
+    $h = new Harness(['onPrice' => false, 'onOrderCommand' => false]);
+    $h->transport->on('GET', '/v1/site/stock-notices', static function (): Seller360Site\Transport\Response {
+        return FakeTransport::ok([
+            ['notice_id' => 5, 'row' => 'a', 'version' => 1, 'quantity' => 1],
+            ['notice_id' => 6, 'row' => 'b', 'version' => 1, 'quantity' => 1],
+        ], ['has_more' => false]);
+    });
+    $h->transport->on('POST', '/v1/site/stock-notices/ack', static function (array $r): Seller360Site\Transport\Response {
+        return $r['body']['row'] === 'b' ? FakeTransport::error(400, 'invalid_parameter') : FakeTransport::ok([]);
+    });
+    Assert::throws(ApiError::class, function () use ($h): void {
+        $h->site->recover();
+    });
+    Assert::same(5, $h->store->get('last_notice'));
 });
 
 test('applyStock: a failing onStock neither stores nor acks', function (): void {
@@ -232,6 +266,79 @@ test('runCommand: command_closed is treated as success; other errors propagate',
     Assert::throws(ApiError::class, function () use ($h): void {
         $h->site->runCommand(['command' => 'cmd_6', 'order' => '1001', 'action' => 'cancel', 'lines' => null]);
     });
+});
+
+test('runCommand: result keys are cmd-result-<status>-<id>', function (): void {
+    $h = new Harness();
+    $h->transport->on('POST', '/v1/site/orders/7/cancel', static function (): Seller360Site\Transport\Response {
+        return FakeTransport::ok([]);
+    });
+    foreach (['c7', 'c8'] as $id) {
+        $h->transport->on('POST', '/v1/site/order-commands/' . $id . '/result', static function (): Seller360Site\Transport\Response {
+            return FakeTransport::ok([]);
+        });
+    }
+    $h->site->runCommand(['command' => 'c7', 'order' => '7', 'action' => 'cancel', 'lines' => null]);
+    $h->commandHandler = static function (): void {
+        throw new Refusal('این سفارش لغو شده است.');
+    };
+    $h->site->runCommand(['command' => 'c8', 'order' => '7', 'action' => 'cancel', 'lines' => null]);
+    Assert::same('cmd-result-done-c7', $h->transport->to('POST', '/v1/site/order-commands/c7/result')[0]['headers']['Idempotency-Key']);
+    Assert::same('cmd-result-refused-c8', $h->transport->to('POST', '/v1/site/order-commands/c8/result')[0]['headers']['Idempotency-Key']);
+});
+
+/**
+ * Runs the "result post fails once" scenario on a store and checks the shop
+ * action runs once while the reports are finished on the retry.
+ *
+ * @param Harness                    $h     Harness.
+ * @param Seller360Site\Store\Store $store Store under test.
+ * @return void
+ */
+function checkCommandRetry(Harness $h, Seller360Site\Store\Store $store): void
+{
+    $site = new Site(fakeClient($h->transport), $store, [
+        'onStock' => static function (): void {
+        },
+        'onOrderCommand' => function (array $command) use ($h): void {
+            $h->commands[] = $command;
+        },
+    ]);
+    $failOnce = true;
+    $h->transport->on('POST', '/v1/site/orders/7/ship', static function (): Seller360Site\Transport\Response {
+        return FakeTransport::ok([]);
+    });
+    $h->transport->on('POST', '/v1/site/order-commands/c9/result', static function () use (&$failOnce): Seller360Site\Transport\Response {
+        if ($failOnce) {
+            $failOnce = false;
+            return FakeTransport::error(400, 'invalid_parameter');
+        }
+        return FakeTransport::ok([]);
+    });
+    $command = ['command' => 'c9', 'order' => '7', 'action' => 'ship', 'lines' => [['row' => '9', 'quantity' => 1]]];
+    Assert::throws(ApiError::class, function () use ($site, $command): void {
+        $site->runCommand($command);
+    });
+    Assert::same(1, $store->get('command_done:c9'), 'kept after the failure');
+    Assert::same('done', $site->runCommand($command));
+    Assert::same(1, count($h->commands), 'the shop action ran once');
+    $keys = array_map(static function (array $r): string {
+        return $r['headers']['Idempotency-Key'];
+    }, $h->transport->requests);
+    Assert::same(['cmd-ship-c9', 'cmd-result-done-c9', 'cmd-ship-c9', 'cmd-result-done-c9'], $keys);
+}
+
+test('runCommand: a failed result post does not run the shop action again (MemoryStore)', function (): void {
+    $h = new Harness();
+    checkCommandRetry($h, $h->store);
+});
+
+test('runCommand: a failed result post does not run the shop action again (PdoStore on SQLite)', function (): void {
+    if (!in_array('sqlite', PDO::getAvailableDrivers(), true)) {
+        echo "        (skipped: pdo_sqlite missing)\n";
+        return;
+    }
+    checkCommandRetry(new Harness(), new Seller360Site\Store\PdoStore(new PDO('sqlite::memory:')));
 });
 
 test('recover: pages stock notices until hasMore is false', function (): void {
@@ -460,6 +567,100 @@ test('handleWebhook: verifies, dispatches each type, skips duplicates', function
     Assert::throws(SignatureError::class, function () use ($h, $secret): void {
         $h->site->handleWebhook('{"id":"evt_7","type":"site.ping"}', 't=1762930000,v1=00', $secret);
     });
+});
+
+/**
+ * A MemoryStore whose lock lets a test act as a concurrent delivery.
+ */
+final class SpyStore implements Seller360Site\Store\Store
+{
+    /** @var MemoryStore */
+    public $inner;
+
+    /** @var array<int, string> */
+    public $locks = [];
+
+    /** @var callable|null runs before $fn when a key is locked */
+    public $onLock;
+
+    public function __construct()
+    {
+        $this->inner = new MemoryStore();
+    }
+
+    public function get(string $key): ?int
+    {
+        return $this->inner->get($key);
+    }
+
+    public function set(string $key, int $value): void
+    {
+        $this->inner->set($key, $value);
+    }
+
+    public function lock(string $key, callable $fn)
+    {
+        $this->locks[] = $key;
+        if ($this->onLock !== null) {
+            ($this->onLock)($key);
+        }
+        return $this->inner->lock($key, $fn);
+    }
+
+    public function seen(string $eventId): bool
+    {
+        return $this->inner->seen($eventId);
+    }
+
+    public function markSeen(string $eventId): void
+    {
+        $this->inner->markSeen($eventId);
+    }
+}
+
+test('handleWebhook: the duplicate check runs inside the event lock', function (): void {
+    $store = new SpyStore();
+    $shorts = [];
+    $site = new Site(fakeClient(new FakeTransport()), $store, [
+        'onStock' => static function (): void {
+        },
+        'onOrderShort' => static function (array $data) use (&$shorts): void {
+            $shorts[] = $data;
+        },
+    ], ['clock' => static function (): int {
+        return 1762930000;
+    }]);
+    $store->onLock = static function (string $key) use ($store): void {
+        if ($key === 'event:e9') {
+            // Another delivery of the same event finished while this one waited.
+            $store->markSeen('e9');
+        }
+    };
+    $body = '{"id":"e9","type":"site.order_short","data":{"order":"1","lines":[]}}';
+    $site->handleWebhook($body, 't=1762930000,v1=' . Webhook::sign('s', 1762930000, $body), 's');
+    Assert::same([], $shorts);
+    Assert::same(['event:e9'], $store->locks);
+});
+
+test('handleWebhook: nested locks (event, then stock) work on PdoStore and SQLite', function (): void {
+    if (!in_array('sqlite', PDO::getAvailableDrivers(), true)) {
+        echo "        (skipped: pdo_sqlite missing)\n";
+        return;
+    }
+    $h = new Harness();
+    $store = new Seller360Site\Store\PdoStore(new PDO('sqlite::memory:'));
+    $site = new Site(fakeClient($h->transport), $store, ['onStock' => function (string $row, int $q, int $v) use ($h): void {
+        $h->stock[] = [$row, $q, $v];
+    }], ['clock' => static function (): int {
+        return 1762930000;
+    }]);
+    $body = '{"id":"evt_n","type":"site.stock","data":{"notice_id":1,"row":"1","version":2,"quantity":3}}';
+    $header = 't=1762930000,v1=' . Webhook::sign('s', 1762930000, $body);
+    $site->handleWebhook($body, $header, 's');
+    $site->handleWebhook($body, $header, 's');
+    Assert::same([['1', 3, 2]], $h->stock);
+    Assert::same(2, $store->get('stock:1'));
+    Assert::same(true, $store->seen('evt_n'));
 });
 
 test('handleWebhook: a failed handler is not marked seen, so a redelivery retries', function (): void {

@@ -7,8 +7,13 @@ namespace Seller360Site\Store;
 /**
  * A store in one JSON file, for hosts without a database at hand.
  *
- * Values and handled event ids live in `<dir>/seller360-state.json`, read and
- * written under `flock`. `lock($key)` holds an exclusive `flock` on a lock
+ * Values and handled event ids live in `<dir>/seller360-state.json`. A
+ * change is made under an exclusive `flock` on `<dir>/seller360-state.lock`:
+ * the new state is written to a temporary file in the same directory,
+ * flushed and synced, then renamed over the state file (atomic on POSIX),
+ * so a crash never leaves a truncated or half-written state. Locks taken
+ * with `flock` are released by the operating system when a process dies, so
+ * they are never stale. `lock($key)` holds an exclusive `flock` on a lock
  * file per key (`<dir>/locks/<sha1>.lock`), so PHP-FPM workers and cron jobs
  * on the same machine exclude each other. Not for several web servers
  * sharing nothing: use `PdoStore` there.
@@ -20,6 +25,9 @@ final class FileStore implements Store
 
     /** @var string */
     private $file;
+
+    /** @var string */
+    private $stateLock;
 
     /** @var array<string, bool> keys this process holds now */
     private $held = [];
@@ -35,6 +43,7 @@ final class FileStore implements Store
         }
         $this->dir = $dir;
         $this->file = $dir . DIRECTORY_SEPARATOR . 'seller360-state.json';
+        $this->stateLock = $dir . DIRECTORY_SEPARATOR . 'seller360-state.lock';
     }
 
     /**
@@ -108,7 +117,8 @@ final class FileStore implements Store
     }
 
     /**
-     * Reads the state under a shared lock.
+     * Reads the state. The file is only ever replaced whole by `rename()`,
+     * so a reader sees either the old or the new state, never a partial one.
      *
      * @return array{values: array<string, int>, seen: array<string, int>}
      */
@@ -117,48 +127,80 @@ final class FileStore implements Store
         if (!is_file($this->file)) {
             return ['values' => [], 'seen' => []];
         }
-        $handle = fopen($this->file, 'r');
-        if ($handle === false) {
+        $raw = @file_get_contents($this->file);
+        if ($raw === false) {
             throw new \RuntimeException('Cannot read ' . $this->file);
         }
-        try {
-            flock($handle, LOCK_SH);
-            return self::decode((string) stream_get_contents($handle));
-        } finally {
-            flock($handle, LOCK_UN);
-            fclose($handle);
-        }
+        return self::decode($raw);
     }
 
     /**
-     * Read-modify-write of the state under an exclusive lock.
+     * Read-modify-write of the state under an exclusive lock on the separate
+     * lock file: temporary file, flush and sync, then `rename()` over the
+     * state file. On any failure the state file is left as it was.
      *
      * @param callable $change Takes and returns the state array.
      * @return void
      */
     private function update(callable $change): void
     {
-        $handle = fopen($this->file, 'c+');
-        if ($handle === false) {
-            throw new \RuntimeException('Cannot write ' . $this->file);
+        $lock = fopen($this->stateLock, 'c');
+        if ($lock === false || !flock($lock, LOCK_EX)) {
+            throw new \RuntimeException('Cannot lock ' . $this->stateLock);
         }
+        $temp = null;
         try {
-            if (!flock($handle, LOCK_EX)) {
-                throw new \RuntimeException('Cannot lock ' . $this->file);
-            }
-            $state = $change(self::decode((string) stream_get_contents($handle)));
+            $state = $change($this->read());
             $json = json_encode([
                 'values' => (object) $state['values'],
                 'seen' => (object) $state['seen'],
             ]);
-            ftruncate($handle, 0);
-            rewind($handle);
-            fwrite($handle, (string) $json);
-            fflush($handle);
+            if ($json === false) {
+                throw new \RuntimeException('Cannot encode the state: ' . json_last_error_msg());
+            }
+            $temp = $this->writeTemp($json);
+            if (!@rename($temp, $this->file)) {
+                throw new \RuntimeException('Cannot replace ' . $this->file);
+            }
+            $temp = null;
         } finally {
-            flock($handle, LOCK_UN);
-            fclose($handle);
+            if ($temp !== null && is_file($temp)) {
+                @unlink($temp);
+            }
+            flock($lock, LOCK_UN);
+            fclose($lock);
         }
+    }
+
+    /**
+     * Writes `$contents` to a new temporary file next to the state file,
+     * flushed and synced to disk.
+     *
+     * @param string $contents The encoded state.
+     * @return string The temporary file's path.
+     */
+    private function writeTemp(string $contents): string
+    {
+        $temp = $this->dir . DIRECTORY_SEPARATOR . '.seller360-state.' . bin2hex(random_bytes(6)) . '.tmp';
+        $handle = @fopen($temp, 'x');
+        if ($handle === false) {
+            throw new \RuntimeException('Cannot write ' . $temp);
+        }
+        try {
+            $written = fwrite($handle, $contents);
+            if ($written !== strlen($contents) || !fflush($handle)) {
+                throw new \RuntimeException('Cannot write ' . $temp);
+            }
+            if (function_exists('fsync')) {
+                fsync($handle); // PHP 8.1+; earlier versions rely on fflush and rename
+            }
+        } catch (\Throwable $error) {
+            fclose($handle);
+            @unlink($temp);
+            throw $error;
+        }
+        fclose($handle);
+        return $temp;
     }
 
     /**

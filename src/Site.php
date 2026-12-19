@@ -296,6 +296,11 @@ class Site
      * 2xx after this returns, 400 on `SignatureError`, and 5xx on any other
      * exception (Seller 360 then delivers again).
      *
+     * The duplicate check, the dispatch and marking the id seen run under
+     * `store->lock('event:<id>')`, so two deliveries of the same event at
+     * once dispatch it only once. The id is marked seen only after the
+     * dispatch succeeded, so a failed handler is retried on the next delivery.
+     *
      * @param string $rawBody         Raw body (`file_get_contents('php://input')`).
      * @param string $signatureHeader The `S360-Signature` header.
      * @param string $secret          Webhook signing secret.
@@ -310,9 +315,28 @@ class Site
             throw new SignatureError('The webhook body is not a JSON object.');
         }
         $id = isset($event['id']) ? (string) $event['id'] : '';
-        if ($id !== '' && $this->store->seen($id)) {
+        if ($id === '') {
+            $this->dispatch($event);
             return $event;
         }
+        $this->locked('event:' . $id, function () use ($id, $event): void {
+            if ($this->store->seen($id)) {
+                return;
+            }
+            $this->dispatch($event);
+            $this->store->markSeen($id);
+        });
+        return $event;
+    }
+
+    /**
+     * Calls the handler for the event's type.
+     *
+     * @param array<string, mixed> $event The decoded event.
+     * @return void
+     */
+    private function dispatch(array $event): void
+    {
         $type = isset($event['type']) ? (string) $event['type'] : '';
         $data = isset($event['data']) && is_array($event['data']) ? $event['data'] : [];
         switch ($type) {
@@ -334,10 +358,37 @@ class Site
                 // site.ping and unknown types: nothing to do (forward compatible).
                 break;
         }
-        if ($id !== '') {
-            $this->store->markSeen($id);
+    }
+
+    /**
+     * Runs `$fn` under `store->lock($key)` and throws its error only after
+     * the lock is released.
+     *
+     * A transactional store (`PdoStore`, a database store of your own) rolls
+     * back what `$fn` wrote when `$fn` throws. The values written here record
+     * work already done on the shop (an applied version, a command whose
+     * callback ran), so they must stay: the error is carried out of the lock,
+     * which then commits, and thrown afterwards.
+     *
+     * @param string   $key Lock key.
+     * @param callable $fn  Work to run.
+     * @return mixed `$fn`'s result.
+     */
+    private function locked(string $key, callable $fn)
+    {
+        $failure = null;
+        $result = $this->store->lock($key, static function () use ($fn, &$failure) {
+            try {
+                return $fn();
+            } catch (\Throwable $error) {
+                $failure = $error;
+                return null;
+            }
+        });
+        if ($failure !== null) {
+            throw $failure;
         }
-        return $event;
+        return $result;
     }
 
     /**
@@ -345,7 +396,11 @@ class Site
      *
      * Under the row's lock, a version newer than the stored one calls
      * `onStock` and is stored; then the version is acknowledged (also when
-     * stale: harmless), and `last_notice` advances.
+     * stale: harmless).
+     *
+     * It does not move `last_notice`: only `recover()` does, after it applied
+     * a notice it read in order. A webhook may arrive while an earlier notice
+     * was lost; moving the cursor past it would make `recover()` skip it.
      *
      * @param array<string, mixed> $notice `row`, `version`, `quantity`, `notice_id`.
      * @return bool Whether `onStock` was called.
@@ -366,16 +421,23 @@ class Site
             return true;
         });
         $this->client->ackStock($row, $version);
-        if (isset($notice['notice_id'])) {
-            $noticeId = (int) $notice['notice_id'];
-            $this->store->lock('last_notice', function () use ($noticeId): void {
-                $last = $this->store->get('last_notice');
-                if ($last === null || $noticeId > $last) {
-                    $this->store->set('last_notice', $noticeId);
-                }
-            });
-        }
         return $applied;
+    }
+
+    /**
+     * Raises `last_notice` to `$noticeId` if it is larger.
+     *
+     * @param int $noticeId Notice id just applied by `recover()`.
+     * @return void
+     */
+    private function advanceLastNotice(int $noticeId): void
+    {
+        $this->store->lock('last_notice', function () use ($noticeId): void {
+            $last = $this->store->get('last_notice');
+            if ($last === null || $noticeId > $last) {
+                $this->store->set('last_notice', $noticeId);
+            }
+        });
     }
 
     /**
@@ -424,6 +486,12 @@ class Site
      * `command_closed` answer counts as success. Without an
      * `onOrderCommand` callback nothing is done.
      *
+     * The whole command runs under `store->lock('command:<id>')`. Once the
+     * callback returned, `command_done:<id>` is stored; a later run (webhook
+     * retry or `recover()`) after a failed report skips the callback and only
+     * finishes the reports with the same idempotency keys (`cmd-ship-<id>`,
+     * `cmd-cancel-<id>`, `cmd-result-<status>-<id>`).
+     *
      * @param array<string, mixed> $command `command`, `order`, `action`, `lines`.
      * @return string `done`, `refused` or `skipped`.
      */
@@ -440,12 +508,16 @@ class Site
             : null;
         $payload = ['command' => $id, 'order' => $order, 'action' => $action, 'lines' => $lines];
 
-        return (string) $this->store->lock('command:' . $id, function () use ($payload, $id, $order, $action, $lines): string {
-            try {
-                ($this->onOrderCommand)($payload);
-            } catch (Refusal $refusal) {
-                $this->postResult($id, 'refused', self::cut($refusal->getReason(), 300));
-                return 'refused';
+        return (string) $this->locked('command:' . $id, function () use ($payload, $id, $order, $action, $lines): string {
+            $doneKey = 'command_done:' . $id;
+            if ($this->store->get($doneKey) === null) {
+                try {
+                    ($this->onOrderCommand)($payload);
+                } catch (Refusal $refusal) {
+                    $this->postResult($id, 'refused', self::cut($refusal->getReason(), 300));
+                    return 'refused';
+                }
+                $this->store->set($doneKey, 1);
             }
 
             if ($action === 'ship') {
@@ -468,6 +540,8 @@ class Site
      * minutes.
      *
      * - stock: notices after `last_notice`, 200 at a time, until no more;
+     *   `last_notice` moves to each notice's id once it is applied (only
+     *   here, never from a webhook);
      * - prices (with `onPrice`): all pages of `listPrices(pending)` are read
      *   first, then applied (acknowledging shrinks the pending list);
      * - commands (with `onOrderCommand`): every pending command is run.
@@ -484,7 +558,11 @@ class Site
             foreach ($page['data'] as $notice) {
                 $this->applyStock($notice);
                 $counts['stock']++;
-                $after = max($after, (int) $notice['notice_id']);
+                $noticeId = isset($notice['notice_id']) ? (int) $notice['notice_id'] : 0;
+                if ($noticeId > $after) {
+                    $after = $noticeId;
+                    $this->advanceLastNotice($noticeId);
+                }
             }
             if (!$page['hasMore'] || !$page['data']) {
                 break;
