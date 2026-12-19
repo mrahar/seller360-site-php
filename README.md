@@ -1,0 +1,287 @@
+# Seller 360 site SDK for PHP
+
+<div dir="rtl">
+
+این کتابخانه سایت فروشگاهی شما را از راه کانال سایت به سلر ۳۶۰ وصل می‌کند: موجودی، رزرو سبد خرید، سفارش‌ها، قیمت‌ها و دستورهای سفارش. راهنمای کامل فارسی و توضیح هر مرحله در [docs.seller360.ir/site](https://docs.seller360.ir/site/) آمده است.
+
+</div>
+
+`seller360-php` wraps the Seller 360 **site channel API** (`/v1/site/` on
+`https://api.seller360.ir`) and does most of the integration work for you:
+keys, idempotency, retries, webhook signatures, stock and price versions,
+acknowledgements, recovery and order commands. You wire a few callbacks to
+your shop; the full low-level API stays available next to them.
+
+- PHP 7.4 or newer, `ext-curl`, `ext-json`. No other dependency.
+- Money is always integer **rials**.
+- The API contract is in [`spec/site.yaml`](spec/site.yaml).
+
+> **Server-side only.** The site connection key («کلید اتصال سایت») opens
+> your panel's stock, holds and orders. Use it only in server code; never put
+> it in JavaScript, HTML, a mobile app or anything a browser can download.
+
+## Install
+
+### With Composer (from GitHub)
+
+```json
+{
+    "repositories": [
+        {"type": "vcs", "url": "https://github.com/mrahar/seller360-php"}
+    ],
+    "require": {
+        "mrahar/seller360": "^0.1"
+    }
+}
+```
+
+```bash
+composer update mrahar/seller360
+```
+
+### Without Composer
+
+Download the repository (for example as a zip from GitHub), put the
+`seller360-php` folder next to your code, and:
+
+```php
+require 'seller360-php/autoload.php';
+```
+
+## Quick start
+
+```php
+use Seller360\Client;
+
+$client = new Client(getenv('SELLER360_KEY'));
+
+$me = $client->me();                               // site, hold settings, observe mode
+$client->declare(['price', 'order_command'], 'IRT'); // what your site applies, and its currency
+
+$client->putRows([
+    ['id' => '1201', 'group' => '120', 'title' => 'Sample product', 'sku' => 'PE1', 'active' => true],
+]);
+```
+
+Client options: `baseUrl` (default `https://api.seller360.ir`), `timeout`
+(seconds, default 15), `maxRetries` (default 3), `transport` (any
+`Seller360\Transport\Transport`).
+
+Every `POST`/`PUT` (except `availability`) sends an `Idempotency-Key`. Pass
+your own as the last argument; without one a random key is made once and
+reused for each retry of that call. Network errors, timeouts and HTTP 429,
+502, 503 and 504 are retried with backoff (0.5 s, 1 s, 2 s; on 429 the
+`Retry-After` value, at most 60 s).
+
+### Errors
+
+| Exception | When |
+|---|---|
+| `Seller360\ApiError` | Any error answer. `getCode()` is the code string (`invalid_rows`, ...), `getMessage()` the Persian message as sent, plus `getStatus()`, `getRequestId()`, `getContext()`, `getDetail()`. |
+| `Seller360\AuthenticationError` | 401 or 403: wrong or revoked key. |
+| `Seller360\RateLimitError` | 429 after every retry; `getRetryAfter()`. |
+| `Seller360\ShortError` | A hold was refused (`short`); `getLines()` has each line's status. |
+| `Seller360\TransportError` | No answer, or not the API's JSON, after every retry. |
+| `Seller360\SignatureError` | A webhook failed signature verification. |
+
+All of them extend `Seller360\Seller360Error`.
+
+## The `Site` helper
+
+```php
+use Seller360\Client;
+use Seller360\Refusal;
+use Seller360\Site;
+use Seller360\Store\PdoStore;
+
+$site = new Site(new Client(getenv('SELLER360_KEY')), new PdoStore($pdo), [
+    // Required: write the row's sellable stock.
+    'onStock' => function (string $row, int $quantity, int $version) {
+        updateStock($row, $quantity);
+    },
+    // Optional: apply a price. Amounts are rials; null clears the field.
+    'onPrice' => function (string $row, array $price, int $version) {
+        updatePrice(
+            $row,
+            Site::toSiteCurrency($price['regularPrice'], 'IRT'),
+            Site::toSiteCurrency($price['salePrice'], 'IRT'),
+            $price['saleFrom'],
+            $price['saleTo']
+        );
+    },
+    // Optional: the panel's Shipped («ارسال شد») and Cancel («لغو») commands.
+    'onOrderCommand' => function (array $command) {
+        // $command = ['command' => 'cmd_…', 'order' => '1001', 'action' => 'ship'|'cancel', 'lines' => [...]|null]
+        if (orderIsCancelled($command['order'])) {
+            throw new Refusal('این سفارش پیش‌تر در سایت لغو شده است.');
+        }
+        setOrderStatus($command['order'], $command['action'] === 'ship' ? 'completed' : 'cancelled');
+    },
+    // Optional: a paid order had a stock shortfall.
+    'onOrderShort' => function (array $event) {
+        notifySeller($event['order'], $event['lines']);
+    },
+], [
+    'availabilityTtl' => 0, // seconds to cache available(); 0 = off
+]);
+```
+
+What the helper does:
+
+| Method | Work |
+|---|---|
+| `syncRows($rows)` | Any iterable of rows, sent 500 per call; returns the summed counts. |
+| `available($rows)` | Map `row => int\|null` (null: unknown, unpaired or independent stock). |
+| `holdCart($cart, $lines)` / `holdCheckout($cart, $lines)` | Holds; throws `ShortError`. In observe mode the answer has `observe: true`. |
+| `confirm($cart, $order, $lines, $amounts)` | Payment confirmation with key `confirm-<order>`, so a doubled payment callback never confirms twice. |
+| `ship($order, $ref, $lines)` / `returnUnits(...)` | Keys `ship-<order>-<ref>` / `return-<order>-<ref>`. |
+| `cancel($order, $lines = null, $key = null)` | Pass a stable key (your own cancellation id). Without one a random key is used, so a retried partial cancellation could be applied twice. |
+| `handleWebhook($rawBody, $signature, $secret)` | Verifies, skips duplicates, dispatches, returns the event. |
+| `applyStock($notice)` / `applyPrice($data)` | Applies only a newer version (under a lock), then acknowledges. |
+| `runCommand($command)` | Calls `onOrderCommand`, reports the shipped or cancelled units, posts the result. |
+| `recover()` | Catches up on missed stock notices, prices and commands. |
+| `pushOrderHistory($orders)` | Past orders in calls of at most 50 orders and 500 lines. |
+
+`toSiteCurrency($rials, $currency)` converts rials: IRR ×1, IRT ÷10,
+IRHR ÷1000, IRHT ÷10000, with integer division that rounds down (12,345
+rials is 1,234 toman).
+
+## Webhook endpoint (plain PHP)
+
+```php
+<?php
+require 'seller360-php/autoload.php';
+$site = require 'site.php'; // builds the Site as above
+
+$rawBody = file_get_contents('php://input'); // raw bytes, never re-encoded
+$signature = $_SERVER['HTTP_S360_SIGNATURE'] ?? '';
+
+try {
+    $site->handleWebhook($rawBody, $signature, getenv('SELLER360_WEBHOOK_SECRET'));
+    http_response_code(200);
+} catch (Seller360\SignatureError $e) {
+    http_response_code(400);
+} catch (Throwable $e) {
+    error_log($e->getMessage());
+    http_response_code(500); // Seller 360 delivers again later
+}
+```
+
+The signature (`S360-Signature: t=…,v1=…`) is checked against every `v1`
+(two during a secret rotation) with a 300-second tolerance. Each event id is
+handled once; an event whose callback threw is not marked as handled, so the
+next delivery tries again.
+
+## Cron recovery
+
+Webhooks can be missed (downtime, a deploy). Run `recover()` every few
+minutes:
+
+```php
+<?php
+// crontab: */5 * * * * php /path/to/recover.php
+require 'seller360-php/autoload.php';
+$site = require 'site.php';
+$counts = $site->recover(); // ['stock' => 3, 'prices' => 0, 'commands' => 1]
+```
+
+It reads stock notices after the last one seen, reads **all** pending price
+pages before acknowledging any (acknowledging shrinks the pending list), and
+runs pending order commands.
+
+## Checkout: hold and confirm
+
+```php
+use Seller360\ShortError;
+
+// Buyer enters checkout.
+try {
+    $answer = $site->holdCheckout($cartKey, [['row' => '1201', 'quantity' => 2]]);
+    // $answer['observe'] === true in observe mode: nothing held, nothing refused.
+} catch (ShortError $e) {
+    foreach ($e->getLines() as $line) {
+        // $line['row'], $line['available'], $line['why'] ('short', 'unpaired', ...)
+    }
+}
+
+// Payment gateway callback (safe to run twice).
+$answer = $site->confirm($cartKey, $orderNumber, [
+    ['row' => '1201', 'quantity' => 2, 'unit_price' => 12500000], // rials
+], ['total' => 26000000, 'shipping_total' => 1000000, 'payment_method' => 'zarinpal']);
+
+// Later, when it leaves the warehouse.
+$site->ship($orderNumber, 'ship-' . $orderNumber . '-1', [['row' => '1201', 'quantity' => 2]]);
+```
+
+## A note for WooCommerce-style shops
+
+If you run WooCommerce, the ready-made Seller 360 WooCommerce plugin already
+does all of this; use the SDK for custom shops. In a WooCommerce-style shop:
+the row id is the variation id (or the product id when it has no
+variations) and `group` is the parent product; call `holdCheckout()` when the
+checkout page opens and `confirm()` on the `payment_complete` hook; set the
+panel's checkout hold time equal to or longer than the shop's own unpaid
+order hold time, otherwise a late payment can become a stock shortfall; map
+`ship` commands to "completed" and `cancel` to "cancelled", and refuse a
+command that names only some lines if your shop can only complete or cancel
+whole orders.
+
+## Stores: writing your own
+
+The helper keeps a little state: the last applied version of each row's
+stock and price, the largest stock notice id, and handled webhook event ids.
+Built in:
+
+- `MemoryStore`: tests and single-process scripts.
+- `FileStore($dir)`: one JSON file with `flock`; one machine only.
+- `PdoStore($pdo, 's360_state')`: MySQL/MariaDB (`SELECT … FOR UPDATE`),
+  SQLite (`BEGIN IMMEDIATE`) or PostgreSQL; creates its table.
+
+To keep the state in your shop's own database, implement
+`Seller360\Store\Store`:
+
+```php
+interface Store
+{
+    public function get(string $key): ?int;
+    public function set(string $key, int $value): void;
+    public function lock(string $key, callable $fn); // exclusive across processes; returns $fn()
+    public function seen(string $eventId): bool;
+    public function markSeen(string $eventId): void; // keep 7 days (or the last 1000)
+}
+```
+
+`lock()` must exclude other PHP workers and cron runs, for example with a
+database row lock or MySQL `GET_LOCK`. See
+[`examples/custom-store.php`](examples/custom-store.php) for a WordPress
+`$wpdb` version.
+
+## Low-level API
+
+Every operation of the contract is a `Client` method:
+
+`me()`, `declare($accepts, $currency)`, `listRows($status, $page, $size)`,
+`putRows($rows)`, `availabilityRaw($rows)`, `getCart($cart)`,
+`holdRaw($cart, $stage, $lines)`, `release($cart, $rows)`,
+`confirmRaw($cart, $body)`, `getOrder($ref)`, `shipRaw($order, $ref, $lines)`,
+`returnRaw($order, $ref, $lines)`, `cancelRaw($order, $lines)`,
+`listStockNotices($after, $limit)` → `['data', 'hasMore']`,
+`ackStock($row, $version)`, `disconnect()`,
+`listPrices($pending, $page, $size)` → `['data', 'pager']`,
+`ackPrice($row, $version)`, `putOrderHistory($orders)`,
+`listOrderCommands($state)`, `postCommandResult($command, $status, $reason)`.
+
+Write methods take an optional idempotency key as their last argument. Or
+call any path directly with `$client->request($method, $path, $query, $body, $key)`.
+
+## Tests
+
+```bash
+php tests/run.php
+```
+
+The tests use a fake transport and a fake sleeper: no network, no waiting.
+
+## Licence
+
+MIT, © Seller 360.

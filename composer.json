@@ -1,0 +1,25 @@
+{
+    "name": "mrahar/seller360",
+    "description": "Seller 360 site channel SDK for PHP: connect a shop to Seller 360 (stock, holds, orders, prices, order commands, webhooks).",
+    "type": "library",
+    "license": "MIT",
+    "keywords": ["seller360", "digikala", "woocommerce", "inventory", "sdk"],
+    "homepage": "https://docs.seller360.ir/site/",
+    "require": {
+        "php": ">=7.4",
+        "ext-curl": "*",
+        "ext-json": "*"
+    },
+    "suggest": {
+        "ext-pdo": "For PdoStore (MySQL, MariaDB, SQLite or PostgreSQL)",
+        "ext-mbstring": "For cutting Persian refusal reasons by character"
+    },
+    "autoload": {
+        "psr-4": {
+            "Seller360\\": "src/"
+        }
+    },
+    "scripts": {
+        "test": "php tests/run.php"
+    }
+}
