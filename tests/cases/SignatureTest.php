@@ -2,8 +2,8 @@
 
 declare(strict_types=1);
 
-use Seller360\SignatureError;
-use Seller360\Webhook;
+use Seller360Site\SignatureError;
+use Seller360Site\Webhook;
 
 const VECTOR_SECRET = 'whsec_test_seller360';
 const VECTOR_T = 1762930000;

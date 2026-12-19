@@ -2,9 +2,9 @@
 
 declare(strict_types=1);
 
-namespace Seller360;
+namespace Seller360Site;
 
-use Seller360\Store\Store;
+use Seller360Site\Store\Store;
 
 /**
  * The integration helper: wire a few callbacks to your shop and the helper

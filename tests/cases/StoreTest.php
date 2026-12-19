@@ -2,11 +2,11 @@
 
 declare(strict_types=1);
 
-use Seller360\Store\FileStore;
-use Seller360\Store\MemoryStore;
-use Seller360\Store\PdoStore;
-use Seller360\Store\Retention;
-use Seller360\Store\Store;
+use Seller360Site\Store\FileStore;
+use Seller360Site\Store\MemoryStore;
+use Seller360Site\Store\PdoStore;
+use Seller360Site\Store\Retention;
+use Seller360Site\Store\Store;
 
 /**
  * The behaviour every store must have.

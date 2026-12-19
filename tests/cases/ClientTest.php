@@ -2,13 +2,13 @@
 
 declare(strict_types=1);
 
-use Seller360\ApiError;
-use Seller360\AuthenticationError;
-use Seller360\Client;
-use Seller360\RateLimitError;
-use Seller360\ShortError;
-use Seller360\Transport\Response;
-use Seller360\TransportError;
+use Seller360Site\ApiError;
+use Seller360Site\AuthenticationError;
+use Seller360Site\Client;
+use Seller360Site\RateLimitError;
+use Seller360Site\ShortError;
+use Seller360Site\Transport\Response;
+use Seller360Site\TransportError;
 
 /**
  * A client on a fake transport and a fake sleeper.
@@ -34,7 +34,7 @@ test('request: auth, accept, user agent and JSON body', function (): void {
     Assert::same('Bearer s360_site_test', $r['headers']['Authorization']);
     Assert::same('application/json', $r['headers']['Accept']);
     Assert::same('application/json', $r['headers']['Content-Type']);
-    Assert::same('seller360-php/0.1.0', $r['headers']['User-Agent']);
+    Assert::same('seller360-site-php/0.1.0', $r['headers']['User-Agent']);
     Assert::true(strpos((string) $r['rawBody'], 'کالای نمونه') !== false, 'UTF-8 kept unescaped');
     Assert::same(['rows' => [['id' => '1201', 'title' => 'کالای نمونه']]], $r['body']);
 });
@@ -123,7 +123,7 @@ test('request: 409 idempotency_in_progress waits Retry-After with the same key; 
     $thrown = null;
     try {
         fakeClient($plain, $sleeper2)->ackStock('1201', 3);
-    } catch (Seller360\ApiError $error) {
+    } catch (Seller360Site\ApiError $error) {
         $thrown = $error;
     }
     Assert::true($thrown !== null && $thrown->getErrorCode() === 'key_reused', 'plain 409 raised');

@@ -13,10 +13,10 @@ declare(strict_types=1);
 
 require __DIR__ . '/../autoload.php'; // Or Composer's vendor/autoload.php.
 
-use Seller360\Client;
-use Seller360\Refusal;
-use Seller360\Site;
-use Seller360\Store\PdoStore;
+use Seller360Site\Client;
+use Seller360Site\Refusal;
+use Seller360Site\Site;
+use Seller360Site\Store\PdoStore;
 
 $client = new Client((string) getenv('S360_SITE_KEY'));
 

@@ -2,9 +2,9 @@
 
 declare(strict_types=1);
 
-namespace Seller360\Transport;
+namespace Seller360Site\Transport;
 
-use Seller360\TransportError;
+use Seller360Site\TransportError;
 
 /**
  * The default transport, built on ext-curl.

@@ -2,7 +2,7 @@
 
 declare(strict_types=1);
 
-namespace Seller360;
+namespace Seller360Site;
 
 /**
  * Converts rials (the API's unit) to the shop's own currency.

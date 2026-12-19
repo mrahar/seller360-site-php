@@ -2,7 +2,7 @@
 
 declare(strict_types=1);
 
-use Seller360\Client;
+use Seller360Site\Client;
 
 /** operationId in spec/site.yaml => Client method (SPEC.md section 3). */
 const OPERATION_MAP = [

@@ -2,11 +2,11 @@
 
 declare(strict_types=1);
 
-namespace Seller360;
+namespace Seller360Site;
 
-use Seller360\Transport\CurlTransport;
-use Seller360\Transport\Response;
-use Seller360\Transport\Transport;
+use Seller360Site\Transport\CurlTransport;
+use Seller360Site\Transport\Response;
+use Seller360Site\Transport\Transport;
 
 /**
  * The core client of the Seller 360 site channel API (`/v1/site/`).
@@ -107,7 +107,7 @@ class Client
         $headers = [
             'Authorization' => 'Bearer ' . $this->key,
             'Accept' => 'application/json',
-            'User-Agent' => 'seller360-php/' . self::VERSION,
+            'User-Agent' => 'seller360-site-php/' . self::VERSION,
         ];
         $raw = null;
         if ($body !== null) {

@@ -2,7 +2,7 @@
 
 declare(strict_types=1);
 
-namespace Seller360;
+namespace Seller360Site;
 
 /**
  * Thrown by your `onOrderCommand` callback to refuse an order command.

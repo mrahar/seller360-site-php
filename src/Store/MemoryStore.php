@@ -2,7 +2,7 @@
 
 declare(strict_types=1);
 
-namespace Seller360\Store;
+namespace Seller360Site\Store;
 
 /**
  * A store in memory, for tests and single-process scripts. Nothing survives

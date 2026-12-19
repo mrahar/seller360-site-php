@@ -6,20 +6,20 @@
 
 declare(strict_types=1);
 
-use Seller360\ShortError;
+use Seller360Site\ShortError;
 
-/** @var Seller360\Site $site */
+/** @var Seller360Site\Site $site */
 $site = require __DIR__ . '/bootstrap.php';
 
 /**
  * When the buyer enters checkout: hold the units.
  *
- * @param Seller360\Site                    $site  Helper.
+ * @param Seller360Site\Site                    $site  Helper.
  * @param string                            $cart  Your cart key.
  * @param array<int, array{row: string, quantity: int}> $lines Cart lines.
  * @return string[] Messages to show; empty when the buyer can pay.
  */
-function enterCheckout(Seller360\Site $site, string $cart, array $lines): array
+function enterCheckout(Seller360Site\Site $site, string $cart, array $lines): array
 {
     try {
         $answer = $site->holdCheckout($cart, $lines);
@@ -40,12 +40,12 @@ function enterCheckout(Seller360\Site $site, string $cart, array $lines): array
  * From the payment gateway's callback. Safe to call twice for the same
  * order: the key `confirm-<order>` makes the second call a replay.
  *
- * @param Seller360\Site $site  Helper.
+ * @param Seller360Site\Site $site  Helper.
  * @param string         $cart  Your cart key.
  * @param string         $order Order number.
  * @return void
  */
-function paymentSucceeded(Seller360\Site $site, string $cart, string $order): void
+function paymentSucceeded(Seller360Site\Site $site, string $cart, string $order): void
 {
     $answer = $site->confirm($cart, $order, [
         ['row' => '1201', 'quantity' => 2, 'unit_price' => 12500000], // rials
@@ -65,11 +65,11 @@ function paymentSucceeded(Seller360\Site $site, string $cart, string $order): vo
 /**
  * When the order leaves the warehouse.
  *
- * @param Seller360\Site $site  Helper.
+ * @param Seller360Site\Site $site  Helper.
  * @param string         $order Order number.
  * @return void
  */
-function orderShipped(Seller360\Site $site, string $order): void
+function orderShipped(Seller360Site\Site $site, string $order): void
 {
     $site->ship($order, 'ship-' . $order . '-1', [['row' => '1201', 'quantity' => 2]]);
 }

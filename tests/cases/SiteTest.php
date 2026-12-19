@@ -2,13 +2,13 @@
 
 declare(strict_types=1);
 
-use Seller360\ApiError;
-use Seller360\Refusal;
-use Seller360\ShortError;
-use Seller360\SignatureError;
-use Seller360\Site;
-use Seller360\Store\MemoryStore;
-use Seller360\Webhook;
+use Seller360Site\ApiError;
+use Seller360Site\Refusal;
+use Seller360Site\ShortError;
+use Seller360Site\SignatureError;
+use Seller360Site\Site;
+use Seller360Site\Store\MemoryStore;
+use Seller360Site\Webhook;
 
 /**
  * A Site on a fake transport, with recording callbacks.
@@ -73,7 +73,7 @@ final class Harness
         $this->site = new Site($client, $this->store, $callbacks, ['clock' => static function (): int {
             return 1762930000;
         }]);
-        $ack = static function (array $r): Seller360\Transport\Response {
+        $ack = static function (array $r): Seller360Site\Transport\Response {
             return FakeTransport::ok(['applied' => true, 'current_version' => $r['body']['version']]);
         };
         $this->transport->on('POST', '/v1/site/stock-notices/ack', $ack);
@@ -148,17 +148,17 @@ test('toSiteCurrency: IRR, IRT, IRHR, IRHT with integer division', function (): 
 
 test('runCommand: ship with lines null ships the remaining units with ref cmd-<id>', function (): void {
     $h = new Harness();
-    $h->transport->on('GET', '/v1/site/orders/1001', static function (): Seller360\Transport\Response {
+    $h->transport->on('GET', '/v1/site/orders/1001', static function (): Seller360Site\Transport\Response {
         return FakeTransport::ok(['order' => '1001', 'short' => false, 'lines' => [
             ['row' => '1201', 'quantity' => 3, 'shipped' => 1, 'cancelled' => 0, 'returned' => 0, 'short' => false, 'held' => true],
             ['row' => '1202', 'quantity' => 2, 'shipped' => 1, 'cancelled' => 1, 'returned' => 0, 'short' => false, 'held' => true],
             ['row' => '1203', 'quantity' => 4, 'shipped' => 0, 'cancelled' => 1, 'returned' => 0, 'short' => false, 'held' => true],
         ], 'amounts' => []]);
     });
-    $h->transport->on('POST', '/v1/site/orders/1001/ship', static function (): Seller360\Transport\Response {
+    $h->transport->on('POST', '/v1/site/orders/1001/ship', static function (): Seller360Site\Transport\Response {
         return FakeTransport::ok(['order' => '1001', 'ref' => 'cmd-cmd_1', 'kind' => 'ship']);
     });
-    $h->transport->on('POST', '/v1/site/order-commands/cmd_1/result', static function (): Seller360\Transport\Response {
+    $h->transport->on('POST', '/v1/site/order-commands/cmd_1/result', static function (): Seller360Site\Transport\Response {
         return FakeTransport::ok(['command' => 'cmd_1', 'state' => 'done']);
     });
     $result = $h->site->runCommand(['command' => 'cmd_1', 'order' => '1001', 'action' => 'ship', 'lines' => null]);
@@ -178,10 +178,10 @@ test('runCommand: ship with lines null ships the remaining units with ref cmd-<i
 
 test('runCommand: ship with lines ships them as given', function (): void {
     $h = new Harness();
-    $h->transport->on('POST', '/v1/site/orders/1001/ship', static function (): Seller360\Transport\Response {
+    $h->transport->on('POST', '/v1/site/orders/1001/ship', static function (): Seller360Site\Transport\Response {
         return FakeTransport::ok([]);
     });
-    $h->transport->on('POST', '/v1/site/order-commands/cmd_2/result', static function (): Seller360\Transport\Response {
+    $h->transport->on('POST', '/v1/site/order-commands/cmd_2/result', static function (): Seller360Site\Transport\Response {
         return FakeTransport::ok([]);
     });
     $h->site->runCommand(['command' => 'cmd_2', 'order' => '1001', 'action' => 'ship', 'lines' => [['row' => '1201', 'quantity' => 1]]]);
@@ -191,10 +191,10 @@ test('runCommand: ship with lines ships them as given', function (): void {
 
 test('runCommand: cancel uses key cmd-cancel-<id>', function (): void {
     $h = new Harness();
-    $h->transport->on('POST', '/v1/site/orders/1001/cancel', static function (): Seller360\Transport\Response {
+    $h->transport->on('POST', '/v1/site/orders/1001/cancel', static function (): Seller360Site\Transport\Response {
         return FakeTransport::ok(['order' => '1001', 'cancelled' => ['1201' => 2]]);
     });
-    $h->transport->on('POST', '/v1/site/order-commands/cmd_3/result', static function (): Seller360\Transport\Response {
+    $h->transport->on('POST', '/v1/site/order-commands/cmd_3/result', static function (): Seller360Site\Transport\Response {
         return FakeTransport::ok([]);
     });
     Assert::same('done', $h->site->runCommand(['command' => 'cmd_3', 'order' => '1001', 'action' => 'cancel', 'lines' => null]));
@@ -208,7 +208,7 @@ test('runCommand: Refusal posts refused with the reason and reports nothing', fu
     $h->commandHandler = static function (): void {
         throw new Refusal('این سفارش پیش‌تر در سایت لغو شده است.');
     };
-    $h->transport->on('POST', '/v1/site/order-commands/cmd_4/result', static function (): Seller360\Transport\Response {
+    $h->transport->on('POST', '/v1/site/order-commands/cmd_4/result', static function (): Seller360Site\Transport\Response {
         return FakeTransport::ok([]);
     });
     Assert::same('refused', $h->site->runCommand(['command' => 'cmd_4', 'order' => '1001', 'action' => 'ship', 'lines' => null]));
@@ -218,15 +218,15 @@ test('runCommand: Refusal posts refused with the reason and reports nothing', fu
 
 test('runCommand: command_closed is treated as success; other errors propagate', function (): void {
     $h = new Harness();
-    $h->transport->on('POST', '/v1/site/orders/1001/cancel', static function (): Seller360\Transport\Response {
+    $h->transport->on('POST', '/v1/site/orders/1001/cancel', static function (): Seller360Site\Transport\Response {
         return FakeTransport::ok([]);
     });
-    $h->transport->on('POST', '/v1/site/order-commands/cmd_5/result', static function (): Seller360\Transport\Response {
+    $h->transport->on('POST', '/v1/site/order-commands/cmd_5/result', static function (): Seller360Site\Transport\Response {
         return FakeTransport::error(409, 'command_closed', 'این دستور بسته شده است.');
     });
     Assert::same('done', $h->site->runCommand(['command' => 'cmd_5', 'order' => '1001', 'action' => 'cancel', 'lines' => null]));
 
-    $h->transport->on('POST', '/v1/site/order-commands/cmd_6/result', static function (): Seller360\Transport\Response {
+    $h->transport->on('POST', '/v1/site/order-commands/cmd_6/result', static function (): Seller360Site\Transport\Response {
         return FakeTransport::error(404, 'command_not_found', 'دستور پیدا نشد.');
     });
     Assert::throws(ApiError::class, function () use ($h): void {
@@ -242,7 +242,7 @@ test('recover: pages stock notices until hasMore is false', function (): void {
             ['notice_id' => 12, 'row' => 'b', 'version' => 1, 'quantity' => 2, 'acked' => false]], true],
         12 => [[['notice_id' => 13, 'row' => 'a', 'version' => 2, 'quantity' => 5, 'acked' => false]], false],
     ];
-    $h->transport->on('GET', '/v1/site/stock-notices', static function (array $r) use ($pages): Seller360\Transport\Response {
+    $h->transport->on('GET', '/v1/site/stock-notices', static function (array $r) use ($pages): Seller360Site\Transport\Response {
         $page = $pages[(int) $r['query']['after']];
         return FakeTransport::ok($page[0], ['has_more' => $page[1]]);
     });
@@ -259,23 +259,23 @@ test('recover: pages stock notices until hasMore is false', function (): void {
 
 test('recover: prices are all read first, then acknowledged; commands run', function (): void {
     $h = new Harness();
-    $h->transport->on('GET', '/v1/site/stock-notices', static function (): Seller360\Transport\Response {
+    $h->transport->on('GET', '/v1/site/stock-notices', static function (): Seller360Site\Transport\Response {
         return FakeTransport::ok([], ['has_more' => false]);
     });
-    $h->transport->on('GET', '/v1/site/prices', static function (array $r): Seller360\Transport\Response {
+    $h->transport->on('GET', '/v1/site/prices', static function (array $r): Seller360Site\Transport\Response {
         $page = (int) $r['query']['page'];
         $item = ['row' => 'r' . $page, 'version' => $page, 'regular_price' => 1000 * $page, 'sale_price' => null,
             'sale_from' => null, 'sale_to' => null];
         return FakeTransport::ok([$item], ['pager' => ['page' => $page, 'item_per_page' => 1, 'total_pages' => 3, 'total_rows' => 3]]);
     });
-    $h->transport->on('GET', '/v1/site/order-commands', static function (): Seller360\Transport\Response {
+    $h->transport->on('GET', '/v1/site/order-commands', static function (): Seller360Site\Transport\Response {
         return FakeTransport::ok([['command' => 'cmd_9', 'order' => '1001', 'action' => 'cancel', 'lines' => null,
             'state' => 'pending', 'reason' => null, 'created_at' => '2026-11-30T10:02:11+03:30']]);
     });
-    $h->transport->on('POST', '/v1/site/orders/1001/cancel', static function (): Seller360\Transport\Response {
+    $h->transport->on('POST', '/v1/site/orders/1001/cancel', static function (): Seller360Site\Transport\Response {
         return FakeTransport::ok([]);
     });
-    $h->transport->on('POST', '/v1/site/order-commands/cmd_9/result', static function (): Seller360\Transport\Response {
+    $h->transport->on('POST', '/v1/site/order-commands/cmd_9/result', static function (): Seller360Site\Transport\Response {
         return FakeTransport::ok([]);
     });
     $counts = $h->site->recover();
@@ -297,7 +297,7 @@ test('recover: prices are all read first, then acknowledged; commands run', func
 test('syncRows: 1201 rows go as 500/500/201, written is summed, site counts are the last', function (): void {
     $h = new Harness();
     $sizes = [];
-    $h->transport->on('PUT', '/v1/site/rows', static function (array $r) use (&$sizes): Seller360\Transport\Response {
+    $h->transport->on('PUT', '/v1/site/rows', static function (array $r) use (&$sizes): Seller360Site\Transport\Response {
         $n = count($r['body']['rows']);
         $sizes[] = $n;
         return FakeTransport::ok(['written' => $n, 'paired' => 1, 'conflict' => 2, 'unpaired' => 3, 'suggested' => 4]);
@@ -319,7 +319,7 @@ test('syncRows: 1201 rows go as 500/500/201, written is summed, site counts are 
 test('available: chunks of 500, null for unknown/unpaired/independent, optional cache', function (): void {
     $h = new Harness();
     $calls = [];
-    $h->transport->on('POST', '/v1/site/availability', static function (array $r) use (&$calls): Seller360\Transport\Response {
+    $h->transport->on('POST', '/v1/site/availability', static function (array $r) use (&$calls): Seller360Site\Transport\Response {
         $calls[] = count($r['body']['rows']);
         $out = [];
         foreach ($r['body']['rows'] as $row) {
@@ -395,7 +395,7 @@ test('confirm, ship, returnUnits and cancel use stable keys', function (): void 
 test('pushOrderHistory: at most 50 orders and 500 lines per call, results merged', function (): void {
     $h = new Harness();
     $batches = [];
-    $h->transport->on('PUT', '/v1/site/order-history', static function (array $r) use (&$batches): Seller360\Transport\Response {
+    $h->transport->on('PUT', '/v1/site/order-history', static function (array $r) use (&$batches): Seller360Site\Transport\Response {
         $lines = 0;
         $results = [];
         foreach ($r['body']['orders'] as $order) {
@@ -421,10 +421,10 @@ test('pushOrderHistory: at most 50 orders and 500 lines per call, results merged
 
 test('handleWebhook: verifies, dispatches each type, skips duplicates', function (): void {
     $h = new Harness();
-    $h->transport->on('POST', '/v1/site/orders/1001/cancel', static function (): Seller360\Transport\Response {
+    $h->transport->on('POST', '/v1/site/orders/1001/cancel', static function (): Seller360Site\Transport\Response {
         return FakeTransport::ok([]);
     });
-    $h->transport->on('POST', '/v1/site/order-commands/cmd_w/result', static function (): Seller360\Transport\Response {
+    $h->transport->on('POST', '/v1/site/order-commands/cmd_w/result', static function (): Seller360Site\Transport\Response {
         return FakeTransport::ok([]);
     });
     $secret = 'whsec_site';

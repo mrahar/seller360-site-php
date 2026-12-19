@@ -7,13 +7,13 @@
 
 declare(strict_types=1);
 
-/** @var Seller360\Site $site */
+/** @var Seller360Site\Site $site */
 $site = require __DIR__ . '/bootstrap.php';
 
 try {
     $counts = $site->recover();
     echo sprintf("stock %d, prices %d, commands %d\n", $counts['stock'], $counts['prices'], $counts['commands']);
-} catch (Seller360\Seller360Error $error) {
+} catch (Seller360Site\Seller360Error $error) {
     fwrite(STDERR, 'Seller 360 recovery failed: ' . $error->getMessage() . "\n");
     exit(1);
 }

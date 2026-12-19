@@ -7,7 +7,7 @@
 
 declare(strict_types=1);
 
-use Seller360\Store\Store;
+use Seller360Site\Store\Store;
 
 /**
  * Seller 360 state in a WordPress table.

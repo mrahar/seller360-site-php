@@ -2,7 +2,7 @@
 
 declare(strict_types=1);
 
-namespace Seller360\Store;
+namespace Seller360Site\Store;
 
 /**
  * A store in one JSON file, for hosts without a database at hand.

@@ -2,7 +2,7 @@
 
 declare(strict_types=1);
 
-namespace Seller360\Transport;
+namespace Seller360Site\Transport;
 
 /**
  * An HTTP answer: status, headers (names in lower case) and raw body.

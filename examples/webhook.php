@@ -7,9 +7,9 @@
 
 declare(strict_types=1);
 
-use Seller360\SignatureError;
+use Seller360Site\SignatureError;
 
-/** @var Seller360\Site $site */
+/** @var Seller360Site\Site $site */
 $site = require __DIR__ . '/bootstrap.php';
 
 $rawBody = (string) file_get_contents('php://input'); // The raw bytes; never re-encode.

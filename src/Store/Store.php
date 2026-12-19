@@ -2,7 +2,7 @@
 
 declare(strict_types=1);
 
-namespace Seller360\Store;
+namespace Seller360Site\Store;
 
 /**
  * State the site keeps for the integration: the last applied version of

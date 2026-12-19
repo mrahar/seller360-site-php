@@ -2,7 +2,7 @@
 
 declare(strict_types=1);
 
-namespace Seller360;
+namespace Seller360Site;
 
 /**
  * The default sleeper: really waits, with `usleep`.

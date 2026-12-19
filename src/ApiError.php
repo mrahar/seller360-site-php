@@ -2,7 +2,7 @@
 
 declare(strict_types=1);
 
-namespace Seller360;
+namespace Seller360Site;
 
 /**
  * An error answer of the Seller 360 API (`{"status":"error","error":{...}}`).

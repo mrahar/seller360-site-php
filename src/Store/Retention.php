@@ -2,7 +2,7 @@
 
 declare(strict_types=1);
 
-namespace Seller360\Store;
+namespace Seller360Site\Store;
 
 /**
  * How long handled webhook event ids are kept: 7 days, at most 1000.

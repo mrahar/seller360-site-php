@@ -2,7 +2,7 @@
 
 declare(strict_types=1);
 
-namespace Seller360;
+namespace Seller360Site;
 
 /**
  * A hold was refused because at least one line is short (code `short`).

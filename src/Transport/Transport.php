@@ -2,9 +2,9 @@
 
 declare(strict_types=1);
 
-namespace Seller360\Transport;
+namespace Seller360Site\Transport;
 
-use Seller360\TransportError;
+use Seller360Site\TransportError;
 
 /**
  * Sends one HTTP request. Every network call of the library goes through

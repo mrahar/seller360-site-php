@@ -3,15 +3,15 @@
 /**
  * Autoloader for hosts without Composer:
  *
- *     require __DIR__ . '/seller360-php/autoload.php';
+ *     require __DIR__ . '/seller360-site-php/autoload.php';
  *
- * Maps `Seller360\Foo\Bar` to `src/Foo/Bar.php` (PSR-4).
+ * Maps `Seller360Site\Foo\Bar` to `src/Foo/Bar.php` (PSR-4).
  */
 
 declare(strict_types=1);
 
 spl_autoload_register(static function (string $class): void {
-    $prefix = 'Seller360\\';
+    $prefix = 'Seller360Site\\';
     if (strncmp($class, $prefix, strlen($prefix)) !== 0) {
         return;
     }

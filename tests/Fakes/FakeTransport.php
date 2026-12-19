@@ -2,9 +2,9 @@
 
 declare(strict_types=1);
 
-use Seller360\Transport\Response;
-use Seller360\Transport\Transport;
-use Seller360\TransportError;
+use Seller360Site\Transport\Response;
+use Seller360Site\Transport\Transport;
+use Seller360Site\TransportError;
 
 /**
  * A transport that never touches the network. Answers come from a queue

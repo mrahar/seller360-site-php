@@ -1,5 +1,5 @@
 {
-    "name": "mrahar/seller360",
+    "name": "mrahar/seller360-site",
     "description": "Seller 360 site channel SDK for PHP: connect a shop to Seller 360 (stock, holds, orders, prices, order commands, webhooks).",
     "type": "library",
     "license": "MIT",
@@ -16,7 +16,7 @@
     },
     "autoload": {
         "psr-4": {
-            "Seller360\\": "src/"
+            "Seller360Site\\": "src/"
         }
     },
     "scripts": {

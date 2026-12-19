@@ -6,7 +6,7 @@
 
 </div>
 
-`seller360-php` wraps the Seller 360 **site channel API** (`/v1/site/` on
+`seller360-site-php` wraps the Seller 360 **site channel API** (`/v1/site/` on
 `https://api.seller360.ir`) and does most of the integration work for you:
 keys, idempotency, retries, webhook signatures, stock and price versions,
 acknowledgements, recovery and order commands. You wire a few callbacks to
@@ -27,31 +27,31 @@ your shop; the full low-level API stays available next to them.
 ```json
 {
     "repositories": [
-        {"type": "vcs", "url": "https://github.com/mrahar/seller360-php"}
+        {"type": "vcs", "url": "https://github.com/mrahar/seller360-site-php"}
     ],
     "require": {
-        "mrahar/seller360": "^0.1"
+        "mrahar/seller360-site": "^0.1"
     }
 }
 ```
 
 ```bash
-composer update mrahar/seller360
+composer update mrahar/seller360-site
 ```
 
 ### Without Composer
 
 Download the repository (for example as a zip from GitHub), put the
-`seller360-php` folder next to your code, and:
+`seller360-site-php` folder next to your code, and:
 
 ```php
-require 'seller360-php/autoload.php';
+require 'seller360-site-php/autoload.php';
 ```
 
 ## Quick start
 
 ```php
-use Seller360\Client;
+use Seller360Site\Client;
 
 $client = new Client(getenv('S360_SITE_KEY'));
 
@@ -65,7 +65,7 @@ $client->putRows([
 
 Client options: `baseUrl` (default `https://api.seller360.ir`), `timeout`
 (seconds, default 15), `maxRetries` (default 3), `transport` (any
-`Seller360\Transport\Transport`).
+`Seller360Site\Transport\Transport`).
 
 Every `POST`/`PUT` (except `availability`) sends an `Idempotency-Key`. Pass
 your own as the last argument; without one a random key is made once and
@@ -79,22 +79,22 @@ the same key; any other 409 is not retried.
 
 | Exception | When |
 |---|---|
-| `Seller360\ApiError` | Any error answer. `getCode()` is the code string (`invalid_rows`, ...), `getMessage()` the Persian message as sent, plus `getStatus()`, `getRequestId()`, `getContext()`, `getDetail()`. |
-| `Seller360\AuthenticationError` | 401 or 403: wrong or revoked key. |
-| `Seller360\RateLimitError` | 429 after every retry; `getRetryAfter()`. |
-| `Seller360\ShortError` | A hold was refused (`short`); `getLines()` has each line's status. |
-| `Seller360\TransportError` | No answer, or not the API's JSON, after every retry. |
-| `Seller360\SignatureError` | A webhook failed signature verification. |
+| `Seller360Site\ApiError` | Any error answer. `getCode()` is the code string (`invalid_rows`, ...), `getMessage()` the Persian message as sent, plus `getStatus()`, `getRequestId()`, `getContext()`, `getDetail()`. |
+| `Seller360Site\AuthenticationError` | 401 or 403: wrong or revoked key. |
+| `Seller360Site\RateLimitError` | 429 after every retry; `getRetryAfter()`. |
+| `Seller360Site\ShortError` | A hold was refused (`short`); `getLines()` has each line's status. |
+| `Seller360Site\TransportError` | No answer, or not the API's JSON, after every retry. |
+| `Seller360Site\SignatureError` | A webhook failed signature verification. |
 
-All of them extend `Seller360\Seller360Error`.
+All of them extend `Seller360Site\Seller360Error`.
 
 ## The `Site` helper
 
 ```php
-use Seller360\Client;
-use Seller360\Refusal;
-use Seller360\Site;
-use Seller360\Store\PdoStore;
+use Seller360Site\Client;
+use Seller360Site\Refusal;
+use Seller360Site\Site;
+use Seller360Site\Store\PdoStore;
 
 $site = new Site(new Client(getenv('S360_SITE_KEY')), new PdoStore($pdo), [
     // Required: write the row's sellable stock.
@@ -152,7 +152,7 @@ rials is 1,234 toman).
 
 ```php
 <?php
-require 'seller360-php/autoload.php';
+require 'seller360-site-php/autoload.php';
 $site = require 'site.php'; // builds the Site as above
 
 $rawBody = file_get_contents('php://input'); // raw bytes, never re-encoded
@@ -161,7 +161,7 @@ $signature = $_SERVER['HTTP_S360_SIGNATURE'] ?? '';
 try {
     $site->handleWebhook($rawBody, $signature, getenv('S360_WEBHOOK_SECRET'));
     http_response_code(200);
-} catch (Seller360\SignatureError $e) {
+} catch (Seller360Site\SignatureError $e) {
     http_response_code(400);
 } catch (Throwable $e) {
     error_log($e->getMessage());
@@ -182,7 +182,7 @@ minutes:
 ```php
 <?php
 // crontab: */5 * * * * php /path/to/recover.php
-require 'seller360-php/autoload.php';
+require 'seller360-site-php/autoload.php';
 $site = require 'site.php';
 $counts = $site->recover(); // ['stock' => 3, 'prices' => 0, 'commands' => 1]
 ```
@@ -194,7 +194,7 @@ runs pending order commands.
 ## Checkout: hold and confirm
 
 ```php
-use Seller360\ShortError;
+use Seller360Site\ShortError;
 
 // Buyer enters checkout.
 try {
@@ -240,7 +240,7 @@ Built in:
   SQLite (`BEGIN IMMEDIATE`) or PostgreSQL; creates its table.
 
 To keep the state in your shop's own database, implement
-`Seller360\Store\Store`:
+`Seller360Site\Store\Store`:
 
 ```php
 interface Store
