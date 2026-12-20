@@ -30,7 +30,7 @@ your shop; the full low-level API stays available next to them.
         {"type": "vcs", "url": "https://github.com/mrahar/seller360-site-php"}
     ],
     "require": {
-        "mrahar/seller360-site": "^0.1"
+        "mrahar/seller360-site": "^0.2"
     }
 }
 ```
