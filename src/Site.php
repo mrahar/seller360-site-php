@@ -618,9 +618,10 @@ class Site
     {
         $variants = 0;
         foreach ($products as $product) {
-            if (is_array($product) && isset($product['variants']) && is_array($product['variants'])) {
-                $variants += count($product['variants']);
-            }
+            // A product without variants is one variant (its own row), as the server counts it.
+            $own = is_array($product) && isset($product['variants']) && is_array($product['variants'])
+                ? count($product['variants']) : 0;
+            $variants += $own > 0 ? $own : 1;
         }
         $count = count($products);
         if ($count > self::CONTENT_PRODUCTS) {
