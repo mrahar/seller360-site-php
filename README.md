@@ -56,7 +56,7 @@ use Seller360Site\Client;
 $client = new Client(getenv('S360_SITE_KEY'));
 
 $me = $client->me();                               // site, hold settings, observe mode
-$client->declare(['price', 'order_command'], 'IRT'); // what your site applies, and its currency
+$client->declare(['price', 'order_command', 'content'], 'IRT'); // what your site applies, and its currency
 
 $client->putRows([
     ['id' => '1201', 'group' => '120', 'title' => 'Sample product', 'sku' => 'PE1', 'active' => true],
@@ -85,6 +85,7 @@ the same key; any other 409 is not retried.
 | `Seller360Site\ShortError` | A hold was refused (`short`); `getLines()` has each line's status. |
 | `Seller360Site\TransportError` | No answer, or not the API's JSON, after every retry. |
 | `Seller360Site\SignatureError` | A webhook failed signature verification. |
+| `Seller360Site\ContentLimitError` | A product content answer is over 100 products or 500 variants; thrown before sending. |
 
 All of them extend `Seller360Site\Seller360Error`.
 
@@ -123,6 +124,10 @@ $site = new Site(new Client(getenv('S360_SITE_KEY')), new PdoStore($pdo), [
     'onOrderShort' => function (array $event) {
         notifySeller($event['order'], $event['lines']);
     },
+    // Optional: the panel's product content requests (declare `content`).
+    'onProductContent' => function (array $rows) {
+        return productContent($rows); // see "Product content requests"
+    },
 ], [
     'availabilityTtl' => 0, // seconds to cache available(); 0 = off
 ]);
@@ -141,7 +146,8 @@ What the helper does:
 | `handleWebhook($rawBody, $signature, $secret)` | Verifies, then under `lock('event:<id>')` skips a duplicate, dispatches and marks the id seen (only after success), so two deliveries at once dispatch once. Returns the event. |
 | `applyStock($notice)` / `applyPrice($data)` | Applies only a newer version (under a lock), then acknowledges. Does not move `last_notice`; only `recover()` does. |
 | `runCommand($command)` | Under `lock('command:<id>')`: calls `onOrderCommand` once (stores `command_done:<id>`), reports the shipped or cancelled units, posts the result (key `cmd-result-<status>-<id>`). A retry after a failed report only finishes the reports. |
-| `recover()` | Catches up on missed stock notices, prices and commands. |
+| `runProductCommand($command)` | Under `lock('product_command:<id>')`: calls `onProductContent` with the rows, checks the limits (100 products, 500 variants), posts `done` (key `pcmd-result-<id>`) or `refused` on `Refusal` (key `pcmd-refused-<id>`). Returns the server's answer with `outcome`. |
+| `recover()` | Catches up on missed stock notices, prices and commands, and answers pending product commands. |
 | `pushOrderHistory($orders)` | Past orders in calls of at most 50 orders and 500 lines. |
 
 `toSiteCurrency($rials, $currency)` converts rials: IRR ×1, IRT ÷10,
@@ -184,15 +190,56 @@ minutes:
 // crontab: */5 * * * * php /path/to/recover.php
 require 'seller360-site-php/autoload.php';
 $site = require 'site.php';
-$counts = $site->recover(); // ['stock' => 3, 'prices' => 0, 'commands' => 1]
+$counts = $site->recover(); // ['stock' => 3, 'prices' => 0, 'commands' => 1, 'productCommands' => 0]
 ```
 
 It reads stock notices after `last_notice` and moves `last_notice` after each
 notice it applied (only `recover()` moves it, never a webhook, so a lost
 earlier notice is still fetched; re-reading one already applied is harmless:
 its version is stale, so it is only acknowledged again), reads **all** pending price
-pages before acknowledging any (acknowledging shrinks the pending list), and
-runs pending order commands.
+pages before acknowledging any (acknowledging shrinks the pending list),
+runs pending order commands, and (with `onProductContent`) answers pending
+product commands.
+
+## Product content requests
+
+In the panel the seller can ask for the full content of some of the site's
+products («درخواست دریافت اطلاعات»). Declare `content` to receive these
+requests. There is no webhook for them: `recover()` polls
+`GET /v1/site/product-commands` and answers each pending one, so the cron
+above is all you need.
+
+```php
+$site = new Site($client, $store, [
+    'onStock' => $onStock,
+    'onProductContent' => function (array $rows): array {
+        // $rows: the requested row ids. Return one entry per product.
+        if (!catalogueAvailable()) {
+            throw new Refusal('اطلاعات کالاها در حال حاضر در دسترس نیست.');
+        }
+        return [
+            // A simple product: `group` is the row's own id; no variants.
+            ['group' => '77', 'title' => 'چسب برق', 'brand' => 'برند نمونه',
+             'images' => ['https://shop.example.ir/77.jpg'], 'weight' => 40,
+             'url' => 'https://shop.example.ir/product/77'],
+            // A variable product: `group` is the product id, each variant a row.
+            ['group' => '120', 'title' => 'کلید کولر', 'categories' => [['لوازم برقی', 'کلید و پریز']],
+             'dimensions' => ['length' => 12, 'width' => 8, 'height' => 4],
+             'variants' => [
+                 ['id' => '1201', 'title' => 'کلید کولر سفید', 'sku' => 'PE1', 'attributes' => ['رنگ' => 'سفید']],
+                 ['id' => '1202', 'title' => 'کلید کولر مشکی', 'sku' => 'PE2', 'attributes' => ['رنگ' => 'مشکی']],
+             ]],
+        ];
+    },
+]);
+$client->declare(['price', 'order_command', 'content']);
+```
+
+One answer holds at most 100 products and 500 variants (and 30 images per
+product), and the API does not allow splitting it: over the limits,
+`runProductCommand()` throws `ContentLimitError` before sending anything;
+refuse such a request instead. The answer's `outcome` lists the rows
+`collected`, the rows `missing`, and the fields `dropped` per row.
 
 ## Checkout: hold and confirm
 
@@ -282,7 +329,9 @@ Every operation of the contract is a `Client` method:
 `ackStock($row, $version)`, `disconnect()`,
 `listPrices($pending, $page, $size)` → `['data', 'pager']`,
 `ackPrice($row, $version)`, `putOrderHistory($orders)`,
-`listOrderCommands($state)`, `postCommandResult($command, $status, $reason)`.
+`listOrderCommands($state)`, `postCommandResult($command, $status, $reason)`,
+`listProductCommands($state)`,
+`postProductCommandResult($command, $status, $productsOrReason)`.
 
 Write methods take an optional idempotency key as their last argument. Or
 call any path directly with `$client->request($method, $path, $query, $body, $key)`.

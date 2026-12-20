@@ -354,7 +354,7 @@ test('recover: pages stock notices until hasMore is false', function (): void {
         return FakeTransport::ok($page[0], ['has_more' => $page[1]]);
     });
     $counts = $h->site->recover();
-    Assert::same(['stock' => 3, 'prices' => 0, 'commands' => 0], $counts);
+    Assert::same(['stock' => 3, 'prices' => 0, 'commands' => 0, 'productCommands' => 0], $counts);
     $reads = $h->transport->to('GET', '/v1/site/stock-notices');
     Assert::same(['10', '12'], [$reads[0]['query']['after'], $reads[1]['query']['after']]);
     Assert::same('200', $reads[0]['query']['limit']);
@@ -362,6 +362,7 @@ test('recover: pages stock notices until hasMore is false', function (): void {
     Assert::same(13, $h->store->get('last_notice'));
     Assert::same(0, count($h->transport->to('GET', '/v1/site/prices')), 'no prices without onPrice');
     Assert::same(0, count($h->transport->to('GET', '/v1/site/order-commands')), 'no commands without onOrderCommand');
+    Assert::same(0, count($h->transport->to('GET', '/v1/site/product-commands')), 'no product commands without onProductContent');
 });
 
 test('recover: prices are all read first, then acknowledged; commands run', function (): void {
@@ -386,7 +387,7 @@ test('recover: prices are all read first, then acknowledged; commands run', func
         return FakeTransport::ok([]);
     });
     $counts = $h->site->recover();
-    Assert::same(['stock' => 0, 'prices' => 3, 'commands' => 1], $counts);
+    Assert::same(['stock' => 0, 'prices' => 3, 'commands' => 1, 'productCommands' => 0], $counts);
     $sequence = [];
     foreach ($h->transport->requests as $r) {
         if ($r['path'] === '/v1/site/prices') {

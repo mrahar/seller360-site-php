@@ -5,7 +5,8 @@ declare(strict_types=1);
 namespace Seller360Site;
 
 /**
- * Thrown by your `onOrderCommand` callback to refuse an order command.
+ * Thrown by your `onOrderCommand` or `onProductContent` callback to refuse
+ * an order command or a product content request.
  *
  * The message is the formal Persian reason shown in the Seller 360 panel
  * (at most 300 characters; longer text is cut).

@@ -27,13 +27,15 @@ const OPERATION_MAP = [
     'putSiteOrderHistory' => 'putOrderHistory',
     'listSiteOrderCommands' => 'listOrderCommands',
     'postSiteOrderCommandResult' => 'postCommandResult',
+    'listSiteProductCommands' => 'listProductCommands',
+    'postSiteProductCommandResult' => 'postProductCommandResult',
 ];
 
 test('contract: every operationId of spec/site.yaml has a Client method', function (): void {
     $yaml = (string) file_get_contents(__DIR__ . '/../../spec/site.yaml');
     preg_match_all('/^\s*operationId:\s*([A-Za-z0-9_]+)\s*$/m', $yaml, $found);
     $operations = $found[1];
-    Assert::same(21, count($operations), 'operations in the contract');
+    Assert::same(23, count($operations), 'operations in the contract');
     foreach ($operations as $operation) {
         Assert::true(isset(OPERATION_MAP[$operation]), 'mapped: ' . $operation);
     }
@@ -80,6 +82,8 @@ test('contract: each operation calls its own path and method', function (): void
         'putOrderHistory' => [[['ref' => '1']]],
         'listOrderCommands' => [],
         'postCommandResult' => ['k1', 'done'],
+        'listProductCommands' => [],
+        'postProductCommandResult' => ['k1', 'done', []],
     ];
     $params = ['{cart}' => 'c1', '{ref}' => 'o1', '{command}' => 'k1'];
     foreach (OPERATION_MAP as $operation => $method) {

@@ -14,7 +14,8 @@ use Seller360Site\Transport\Transport;
  * Layer 1 is `request()`: bearer key, JSON, idempotency keys, retries with
  * backoff and typed errors. Layer 2 is one method per API operation
  * (`me()`, `putRows()`, `holdRaw()`, ...), each a thin call over `request()`.
- * For the integration work itself (webhooks, recovery, order commands) use
+ * For the integration work itself (webhooks, recovery, order and product
+ * commands) use
  * the `Site` helper on top of this client.
  *
  * Server-side only: the site connection key must never reach a browser.
@@ -159,9 +160,10 @@ class Client
     }
 
     /**
-     * Declares what the site applies: `price` and/or `order_command` (`PUT /v1/site/me`).
+     * Declares what the site applies (`PUT /v1/site/me`): `price`, `order_command`
+     * and/or `content` (the site answers product content requests).
      *
-     * @param string[]    $accepts  Capabilities, such as `['price', 'order_command']`.
+     * @param string[]    $accepts  Capabilities, such as `['price', 'order_command', 'content']`.
      * @param string|null $currency Shop currency (IRR, IRT, IRHR, IRHT); null keeps the
      *                              previous one, an empty string clears it.
      * @param string|null $key      Idempotency key, or null for a random one.
@@ -464,6 +466,52 @@ class Client
         return $this->request(
             'POST',
             '/v1/site/order-commands/' . rawurlencode($command) . '/result',
+            null,
+            $body,
+            $key
+        );
+    }
+
+    /**
+     * Product commands not answered yet (`GET /v1/site/product-commands`).
+     * Today the only action is `send_content`: the full content of the
+     * products of the command's `rows`. Only a site that declared `content`
+     * receives them; there is no webhook, so poll (see `Site::recover()`).
+     *
+     * @param string|null $state `pending` (the only value; the server's default).
+     * @return array<int, array<string, mixed>> Commands `{command, action, rows, state, reason, outcome, created_at}`.
+     */
+    public function listProductCommands(?string $state = null): array
+    {
+        return $this->request('GET', '/v1/site/product-commands', ['state' => $state]);
+    }
+
+    /**
+     * Answers a product command (`POST /v1/site/product-commands/{command}/result`).
+     *
+     * With `done`, pass the products' content (`SiteProductContent`: `group`,
+     * `title`, `description`, `brand`, `categories`, `images`, `attributes`,
+     * `weight`, `dimensions`, `url`, `variants`); at most 100 products and
+     * 500 variants. With `refused`, pass the formal Persian reason. Sending
+     * the same answer again with the same key returns the same result.
+     *
+     * @param string                                       $command Command id (`pcmd_...`).
+     * @param string                                       $status  `done` or `refused`.
+     * @param array<int, array<string, mixed>>|string|null $payload Products for `done`, or the reason for `refused`.
+     * @param string|null                                  $key     Idempotency key, or null for a random one.
+     * @return array<string, mixed> The command row, with `outcome` (`collected`, `missing`, `dropped`).
+     */
+    public function postProductCommandResult(string $command, string $status, $payload = null, ?string $key = null): array
+    {
+        $body = ['status' => $status];
+        if (is_string($payload)) {
+            $body['reason'] = $payload;
+        } elseif (is_array($payload)) {
+            $body['products'] = array_values($payload);
+        }
+        return $this->request(
+            'POST',
+            '/v1/site/product-commands/' . rawurlencode($command) . '/result',
             null,
             $body,
             $key
