@@ -146,7 +146,7 @@ What the helper does:
 | `handleWebhook($rawBody, $signature, $secret)` | Verifies, then under `lock('event:<id>')` skips a duplicate, dispatches and marks the id seen (only after success), so two deliveries at once dispatch once. Returns the event. |
 | `applyStock($notice)` / `applyPrice($data)` | Applies only a newer version (under a lock), then acknowledges. Does not move `last_notice`; only `recover()` does. |
 | `runCommand($command)` | Under `lock('command:<id>')`: calls `onOrderCommand` once (stores `command_done:<id>`), reports the shipped or cancelled units, posts the result (key `cmd-result-<status>-<id>`). A retry after a failed report only finishes the reports. |
-| `runProductCommand($command)` | Under `lock('product_command:<id>')`: calls `onProductContent` with the rows, checks the limits (100 products, 500 variants), posts `done` (key `pcmd-result-<id>`) or `refused` on `Refusal` (key `pcmd-refused-<id>`). Returns the server's answer with `outcome`. |
+| `runProductCommand($command)` | Dispatches by `action`; unknown actions are skipped. Under `lock('product_command:<id>')`: calls `onProductContent` with the rows (`send_content`; checks the limits of 100 products and 500 variants) or `onCreateProduct` with the payload and command ID (`create_product`), posts `done` (key `pcmd-result-<id>`) or `refused` on `Refusal` (key `pcmd-refused-<id>`). Returns the server's answer with `outcome`. |
 | `recover()` | Catches up on missed stock notices, prices and commands, and answers pending product commands. |
 | `pushOrderHistory($orders)` | Past orders in calls of at most 50 orders and 500 lines. |
 
@@ -198,8 +198,8 @@ notice it applied (only `recover()` moves it, never a webhook, so a lost
 earlier notice is still fetched; re-reading one already applied is harmless:
 its version is stale, so it is only acknowledged again), reads **all** pending price
 pages before acknowledging any (acknowledging shrinks the pending list),
-runs pending order commands, and (with `onProductContent`) answers pending
-product commands.
+runs pending order commands, and (with `onProductContent` or
+`onCreateProduct`) answers pending product commands of those actions.
 
 ## Product content requests
 
@@ -240,6 +240,69 @@ product), and the API does not allow splitting it: over the limits,
 `runProductCommand()` throws `ContentLimitError` before sending anything;
 refuse such a request instead. The answer's `outcome` lists the rows
 `collected`, the rows `missing`, and the fields `dropped` per row.
+
+## Creating products from Seller 360
+
+The seller can move a product from Seller 360 to the site («انتقال کالا»): the
+site makes it as a **draft** (never published), one variant per item of
+`$payload['variants']`. Declare `product_command` to receive these requests;
+they arrive only while observe mode is off and editing the site from Seller
+360 («ویرایش سایت از سلر ۳۶۰») is on, and they do not expire. Like content
+requests they have no webhook: `recover()` polls for them.
+
+```php
+$site = new Site($client, $store, [
+    'onStock' => $onStock,
+    'onCreateProduct' => function (array $payload, string $command): array {
+        // IDEMPOTENT PER COMMAND: a request read again after a lost answer must be
+        // answered with the product already made for it, never a second product.
+        $existing = findProductByMeta('_s360_command', $command);
+        if ($existing !== null) {
+            return $existing;
+        }
+        if (!canCreateProducts()) {
+            throw new Refusal('ساخت کالا در این سایت امکان‌پذیر نیست.');
+        }
+        $p = $payload['product'];
+        $productId = createDraftProduct([
+            'title' => $p['title'], 'description' => $p['description'], 'brand' => $p['brand'],
+            'categories' => $p['categories'], // paths, top down
+            'images' => $p['images'],         // full URLs, the first is the main one
+            'meta' => ['_s360_command' => $command], // keep the command ID on what you make
+        ]);
+        $rows = [];
+        foreach ($payload['variants'] as $v) {
+            $variantId = addVariant($productId, [
+                'title' => $v['title'], 'sku' => $v['sku'], 'barcode' => $v['barcode'],
+                'attributes' => $v['attributes'], 'image' => $v['image'],
+                'weight' => $v['weight'], 'dimensions' => $v['dimensions'],
+                // rials -> shop currency; null stays null
+                'price' => Site::toSiteCurrency($v['regular_price'], 'IRT'),
+            ]);
+            $rows[] = ['key' => $v['key'], 'id' => $variantId]; // key: the Seller 360 variant code (SV)
+        }
+        return ['product' => ['group' => $productId, 'url' => editUrl($productId)], 'rows' => $rows];
+    },
+]);
+$client->declare(['price', 'order_command', 'content', 'product_command']);
+```
+
+**The callback must be idempotent per `$command`.** Keep the command ID on the
+product you make (a meta field, a column) and look it up first: if the answer
+was lost and the same request is read again, return the product already made.
+The helper runs the callback under `lock('product_command:<id>')` and answers
+with key `pcmd-result-<id>` (`refused`: `pcmd-refused-<id>`), so two runs at
+once do not overlap and the same answer gives the same result.
+
+Return `['product' => ['group' => ..., 'url' => ...], 'rows' => [['key' => ...,
+'id' => ...]]]`: `group` is the made product's ID (the group of its rows),
+`url` its address (a draft's edit page), and one row per variant `key`.
+Seller 360 pairs each row with its variant; the answer's `outcome` lists
+`paired` rows, `held` rows (their variant was paired with another row
+meanwhile, left for the seller) and the `product`. A `key` that was not asked
+for is ignored. `regular_price` is in rials (or null): convert it with
+`Site::toSiteCurrency()`. The raw call is
+`$client->postProductCommandResult($command, 'done', ['product' => ..., 'rows' => ...], $key)`.
 
 ## Checkout: hold and confirm
 

@@ -160,8 +160,9 @@ class Client
     }
 
     /**
-     * Declares what the site applies (`PUT /v1/site/me`): `price`, `order_command`
-     * and/or `content` (the site answers product content requests).
+     * Declares what the site applies (`PUT /v1/site/me`): `price`, `order_command`,
+     * `content` (the site answers product content requests) and/or
+     * `product_command` (it makes draft products on request).
      *
      * @param string[]    $accepts  Capabilities, such as `['price', 'order_command', 'content']`.
      * @param string|null $currency Shop currency (IRR, IRT, IRHR, IRHT); null keeps the
@@ -474,12 +475,15 @@ class Client
 
     /**
      * Product commands not answered yet (`GET /v1/site/product-commands`).
-     * Today the only action is `send_content`: the full content of the
-     * products of the command's `rows`. Only a site that declared `content`
-     * receives them; there is no webhook, so poll (see `Site::recover()`).
+     * Oldest first. Two actions: `send_content` (the full content of the
+     * products of the command's `rows`; for a site that declared `content`)
+     * and `create_product` (make one draft product from `payload`; for a site
+     * that declared `product_command`, only while observe mode is off and
+     * editing the site from Seller 360 is on). There is no webhook, so poll
+     * (see `Site::recover()`).
      *
      * @param string|null $state `pending` (the only value; the server's default).
-     * @return array<int, array<string, mixed>> Commands `{command, action, rows, state, reason, outcome, created_at}`.
+     * @return array<int, array<string, mixed>> Commands `{command, action, rows, payload, state, reason, outcome, created_at}`.
      */
     public function listProductCommands(?string $state = null): array
     {
@@ -489,23 +493,36 @@ class Client
     /**
      * Answers a product command (`POST /v1/site/product-commands/{command}/result`).
      *
-     * With `done`, pass the products' content (`SiteProductContent`: `group`,
-     * `title`, `description`, `brand`, `categories`, `images`, `attributes`,
-     * `weight`, `dimensions`, `url`, `variants`); at most 100 products and
-     * 500 variants. With `refused`, pass the formal Persian reason. Sending
-     * the same answer again with the same key returns the same result.
+     * For `send_content` with `done`, pass the products' content (a list of
+     * `SiteProductContent`: `group`, `title`, `description`, `brand`,
+     * `categories`, `images`, `attributes`, `weight`, `dimensions`, `url`,
+     * `variants`); at most 100 products and 500 variants. For
+     * `create_product` with `done`, pass the answer array `['product' =>
+     * ['group' => ..., 'url' => ...], 'rows' => [['key' => ..., 'id' => ...]]]`
+     * (the made product and the row made for each variant `key`). With
+     * `refused`, pass the formal Persian reason. Sending the same answer
+     * again with the same key returns the same result.
      *
-     * @param string                                       $command Command id (`pcmd_...`).
-     * @param string                                       $status  `done` or `refused`.
-     * @param array<int, array<string, mixed>>|string|null $payload Products for `done`, or the reason for `refused`.
-     * @param string|null                                  $key     Idempotency key, or null for a random one.
-     * @return array<string, mixed> The command row, with `outcome` (`collected`, `missing`, `dropped`).
+     * @param string                               $command Command id (`pcmd_...`).
+     * @param string                               $status  `done` or `refused`.
+     * @param array<int|string, mixed>|string|null $payload Products, or `['product' => ..., 'rows' => ...]`,
+     *                                                      for `done`; the reason for `refused`.
+     * @param string|null                          $key     Idempotency key, or null for a random one.
+     * @return array<string, mixed> The command row, with `outcome` (`collected`, `missing`,
+     *                              `dropped`; for `create_product`: `paired`, `held`, `product`).
      */
     public function postProductCommandResult(string $command, string $status, $payload = null, ?string $key = null): array
     {
         $body = ['status' => $status];
         if (is_string($payload)) {
             $body['reason'] = $payload;
+        } elseif (is_array($payload) && (array_key_exists('product', $payload) || array_key_exists('rows', $payload))) {
+            if (isset($payload['product'])) {
+                $body['product'] = $payload['product'];
+            }
+            if (isset($payload['rows']) && is_array($payload['rows'])) {
+                $body['rows'] = array_values($payload['rows']);
+            }
         } elseif (is_array($payload)) {
             $body['products'] = array_values($payload);
         }

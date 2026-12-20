@@ -10,7 +10,7 @@ use Seller360Site\Store\Store;
  * The integration helper: wire a few callbacks to your shop and the helper
  * does the rest (chunking, idempotency keys, webhook signatures and
  * duplicates, stock and price versions, acknowledgements, recovery, order
- * commands and product content requests).
+ * commands, product content requests and draft products made on request).
  *
  * Callbacks (all optional except `onStock`):
  * - `onStock(string $row, int $quantity, int $version)`: write the row's stock.
@@ -26,6 +26,16 @@ use Seller360Site\Store\Store;
  *   arrays: `group`, `title`, `description`, `brand`, `categories`,
  *   `images`, `attributes`, `weight`, `dimensions`, `url`, `variants`), or
  *   throw `Refusal`. Declare `content` (`Client::declare()`) to receive them.
+ * - `onCreateProduct(array $payload, string $command)`: make one draft
+ *   product from `$payload` (`product`: title, description, brand,
+ *   categories, images, status `draft`; `variants`: key, title, sku,
+ *   barcode, attributes, image, weight, dimensions, regular_price in rials
+ *   or null) and return `['product' => ['group' => ..., 'url' => ...],
+ *   'rows' => [['key' => ..., 'id' => ...]]]`: the made product and the row
+ *   made for each variant `key`; or throw `Refusal`. IT MUST BE IDEMPOTENT
+ *   PER `$command` (the command ID): keep the ID on what you make and, when
+ *   a product was already made for it, return that product instead of
+ *   making another. Declare `product_command` to receive them.
  */
 class Site
 {
@@ -68,6 +78,9 @@ class Site
     /** @var callable|null */
     private $onProductContent;
 
+    /** @var callable|null */
+    private $onCreateProduct;
+
     /** @var int */
     private $availabilityTtl;
 
@@ -85,7 +98,7 @@ class Site
      * @param Store                $store     Where versions and event ids are kept.
      * @param array<string, mixed> $callbacks `onStock` (required), `onPrice`,
      *                                        `onOrderCommand`, `onOrderShort`,
-     *                                        `onProductContent`.
+     *                                        `onProductContent`, `onCreateProduct`.
      * @param array<string, mixed> $options   `availabilityTtl` (seconds, default 0 = no
      *                                        cache), `tolerance` (webhook seconds, default
      *                                        300), `clock` (callable returning unix time, tests).
@@ -95,7 +108,7 @@ class Site
         if (!isset($callbacks['onStock']) || !is_callable($callbacks['onStock'])) {
             throw new \InvalidArgumentException('The onStock callback is required.');
         }
-        foreach (['onPrice', 'onOrderCommand', 'onOrderShort', 'onProductContent'] as $name) {
+        foreach (['onPrice', 'onOrderCommand', 'onOrderShort', 'onProductContent', 'onCreateProduct'] as $name) {
             if (isset($callbacks[$name]) && !is_callable($callbacks[$name])) {
                 throw new \InvalidArgumentException('The ' . $name . ' callback is not callable.');
             }
@@ -107,6 +120,7 @@ class Site
         $this->onOrderCommand = isset($callbacks['onOrderCommand']) ? $callbacks['onOrderCommand'] : null;
         $this->onOrderShort = isset($callbacks['onOrderShort']) ? $callbacks['onOrderShort'] : null;
         $this->onProductContent = isset($callbacks['onProductContent']) ? $callbacks['onProductContent'] : null;
+        $this->onCreateProduct = isset($callbacks['onCreateProduct']) ? $callbacks['onCreateProduct'] : null;
         $this->availabilityTtl = isset($options['availabilityTtl']) ? max(0, (int) $options['availabilityTtl']) : 0;
         $this->tolerance = isset($options['tolerance']) ? (int) $options['tolerance'] : Webhook::TOLERANCE;
         $this->clock = isset($options['clock']) && is_callable($options['clock'])
@@ -552,29 +566,57 @@ class Site
     // --- Product commands -----------------------------------------------------------------------
 
     /**
-     * Answers one product command (an item of `Client::listProductCommands()`).
+     * Answers one product command (an item of `Client::listProductCommands()`),
+     * by its `action` (absent = `send_content`); any other action (a newer
+     * API's) is skipped.
      *
-     * Under `store->lock('product_command:<id>')`, calls `onProductContent`
-     * with the command's `rows` and posts `done` with the returned products
-     * (key `pcmd-result-<id>`); a `Refusal` posts `refused` with its reason
-     * (key `pcmd-refused-<id>`). Before sending, only the hard limits are
-     * checked: more than 100 products or 500 variants throws
+     * `send_content`: under `store->lock('product_command:<id>')`, calls
+     * `onProductContent` with the command's `rows` and posts `done` with the
+     * returned products (key `pcmd-result-<id>`); a `Refusal` posts `refused`
+     * with its reason (key `pcmd-refused-<id>`). Before sending, only the
+     * hard limits are checked: more than 100 products or 500 variants throws
      * `ContentLimitError` and nothing is sent (the API does not allow
-     * splitting an answer). A `command_closed` answer counts as success.
-     * Without an `onProductContent` callback, or for an action other than
-     * `send_content` (a newer API's), nothing is done.
+     * splitting an answer).
      *
-     * There are no product command webhooks: `recover()` polls for them.
+     * `create_product`: under the same lock, calls `onCreateProduct($payload,
+     * $id)` and posts `done` with the returned `product` and `rows` (key
+     * `pcmd-result-<id>`), or `refused` on a `Refusal` (key
+     * `pcmd-refused-<id>`). The callback must be idempotent per command: a
+     * command read again after a lost answer must return the product already
+     * made for it. A return without `product.group` throws
+     * `\UnexpectedValueException` and nothing is sent.
      *
-     * @param array<string, mixed> $command `command`, `action`, `rows`.
+     * A `command_closed` answer counts as success. There are no product
+     * command webhooks: `recover()` polls for them.
+     *
+     * @param array<string, mixed> $command `command`, `action`, `rows`, `payload`.
      * @return array<string, mixed>|null The server's command row (with
      *                                   `outcome` after `done`), or null when
-     *                                   skipped or the command was already closed.
-     * @throws ContentLimitError When the answer is over the limits.
+     *                                   skipped (unknown action or no callback)
+     *                                   or the command was already closed.
+     * @throws ContentLimitError When a content answer is over the limits.
      */
     public function runProductCommand(array $command): ?array
     {
-        if ($this->onProductContent === null || !self::isSendContent($command)) {
+        $action = self::actionOf($command);
+        if ($action === 'send_content') {
+            return $this->sendContent($command);
+        }
+        if ($action === 'create_product') {
+            return $this->createProduct($command);
+        }
+        return null;
+    }
+
+    /**
+     * Answers a `send_content` command with `onProductContent`.
+     *
+     * @param array<string, mixed> $command Command row.
+     * @return array<string, mixed>|null
+     */
+    private function sendContent(array $command): ?array
+    {
+        if ($this->onProductContent === null) {
             return null;
         }
         $id = (string) $command['command'];
@@ -596,15 +638,84 @@ class Site
     }
 
     /**
-     * Whether a product command asks for content (`send_content`, also when
-     * `action` is absent).
+     * Answers a `create_product` command with `onCreateProduct`.
+     *
+     * @param array<string, mixed> $command Command row.
+     * @return array<string, mixed>|null
+     */
+    private function createProduct(array $command): ?array
+    {
+        if ($this->onCreateProduct === null) {
+            return null;
+        }
+        $id = (string) $command['command'];
+        $payload = isset($command['payload']) && is_array($command['payload']) ? $command['payload'] : [];
+
+        return $this->locked('product_command:' . $id, function () use ($id, $payload): ?array {
+            try {
+                $made = ($this->onCreateProduct)($payload, $id);
+            } catch (Refusal $refusal) {
+                return $this->postProductResult($id, 'refused', self::cut($refusal->getReason(), 300), 'pcmd-refused-' . $id);
+            }
+            return $this->postProductResult($id, 'done', self::createdAnswer($made), 'pcmd-result-' . $id);
+        });
+    }
+
+    /**
+     * Normalises what `onCreateProduct` returned into the `done` answer
+     * `['product' => ['group', 'url'?], 'rows' => [['key', 'id']]]`, IDs as strings.
+     *
+     * @param mixed $made The callback's return.
+     * @return array{product: array<string, string>, rows: array<int, array{key: string, id: string}>}
+     * @throws \UnexpectedValueException When `product.group` is missing.
+     */
+    private static function createdAnswer($made): array
+    {
+        $group = is_array($made) && isset($made['product']['group']) ? $made['product']['group'] : null;
+        if ($group === null || $group === '') {
+            throw new \UnexpectedValueException(
+                "onCreateProduct must return ['product' => ['group' => ..., 'url' => ...], 'rows' => [['key' => ..., 'id' => ...]]];"
+                . ' product.group is missing.'
+            );
+        }
+        $product = ['group' => (string) $group];
+        if (isset($made['product']['url'])) {
+            $product['url'] = (string) $made['product']['url'];
+        }
+        $rows = [];
+        foreach (isset($made['rows']) && is_array($made['rows']) ? $made['rows'] : [] as $row) {
+            $rows[] = ['key' => (string) $row['key'], 'id' => (string) $row['id']];
+        }
+        return ['product' => $product, 'rows' => $rows];
+    }
+
+    /**
+     * A product command's action (`send_content` when `action` is absent).
+     *
+     * @param array<string, mixed> $command Command row.
+     * @return string
+     */
+    private static function actionOf(array $command): string
+    {
+        return isset($command['action']) ? (string) $command['action'] : 'send_content';
+    }
+
+    /**
+     * Whether this site answers the command's action (its callback is set).
      *
      * @param array<string, mixed> $command Command row.
      * @return bool
      */
-    private static function isSendContent(array $command): bool
+    private function answers(array $command): bool
     {
-        return !isset($command['action']) || $command['action'] === 'send_content';
+        $action = self::actionOf($command);
+        if ($action === 'send_content') {
+            return $this->onProductContent !== null;
+        }
+        if ($action === 'create_product') {
+            return $this->onCreateProduct !== null;
+        }
+        return false;
     }
 
     /**
@@ -647,7 +758,7 @@ class Site
      *
      * @param string                                  $id      Command id.
      * @param string                                  $status  `done` or `refused`.
-     * @param array<int, array<string, mixed>>|string $payload Products or reason.
+     * @param array<int|string, mixed>|string        $payload Products, the created answer, or the reason.
      * @param string                                  $key     Idempotency key.
      * @return array<string, mixed>|null The command row, or null when already closed.
      */
@@ -675,8 +786,9 @@ class Site
      * - prices (with `onPrice`): all pages of `listPrices(pending)` are read
      *   first, then applied (acknowledging shrinks the pending list);
      * - commands (with `onOrderCommand`): every pending command is run;
-     * - product commands (with `onProductContent`): every pending product
-     *   command is answered (they have no webhook; this is how they arrive).
+     * - product commands (with `onProductContent` or `onCreateProduct`): every
+     *   pending product command of the actions whose callbacks are set is
+     *   answered (they have no webhook; this is how they arrive).
      *
      * @return array{stock: int, prices: int, commands: int, productCommands: int} How many items were processed.
      */
@@ -731,9 +843,9 @@ class Site
             }
         }
 
-        if ($this->onProductContent !== null) {
+        if ($this->onProductContent !== null || $this->onCreateProduct !== null) {
             foreach ($this->client->listProductCommands('pending') as $command) {
-                if ((isset($command['state']) && $command['state'] !== 'pending') || !self::isSendContent($command)) {
+                if ((isset($command['state']) && $command['state'] !== 'pending') || !$this->answers($command)) {
                     continue;
                 }
                 $this->runProductCommand($command);
